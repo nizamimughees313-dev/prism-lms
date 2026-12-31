@@ -7,7 +7,7 @@
   <meta name="description" content="One adaptive Learning Management System for schools, universities, academies, online course creators, corporate training teams, and independent learners." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpolygon points='16 6 26 24 6 24' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cline x1='16' y1='6' x2='20' y2='24' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E" />
   <meta name="theme-color" content="#0f766e" />
-  <style>
+      <style>
 /* Prism Universal LMS — Design System & Responsive Styles */
 
 :root {
@@ -1720,6 +1720,54 @@ tr:last-child td { border-bottom: none; }
         <div class="row" style="justify-content:flex-end;margin-top:6px">
           <button type="button" class="btn btn-secondary" id="btn-ct-cancel" data-close-modal="cert-modal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="btn-ct-submit">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Add Timetable Entry Modal (staff: owner/admin/teacher) -->
+  <div id="timetable-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="timetable-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="timetable-modal-title" class="modal-title">Add timetable entry</h2>
+        <button class="icon-btn" type="button" data-close-modal="timetable-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="timetable-form" class="stack">
+        <div>
+          <label class="field-label" id="lbl-tt-container" for="new-tt-container">Course / Class</label>
+          <select id="new-tt-container" class="select"></select>
+        </div>
+        <div>
+          <label class="field-label" id="lbl-tt-title" for="new-tt-title">Subject / title (optional)</label>
+          <input id="new-tt-title" class="input" maxlength="180" />
+        </div>
+        <div>
+          <label class="field-label" id="lbl-tt-day" for="new-tt-day">Day</label>
+          <select id="new-tt-day" class="select" required></select>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-tt-start" for="new-tt-start">Start time</label>
+            <input id="new-tt-start" class="input mono" type="time" value="09:00" required />
+          </div>
+          <div>
+            <label class="field-label" id="lbl-tt-end" for="new-tt-end">End time</label>
+            <input id="new-tt-end" class="input mono" type="time" value="10:00" required />
+          </div>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-tt-room" for="new-tt-room">Room / location</label>
+            <input id="new-tt-room" class="input" maxlength="120" />
+          </div>
+          <div>
+            <label class="field-label" id="lbl-tt-teacher" for="new-tt-teacher">Teacher name</label>
+            <input id="new-tt-teacher" class="input" maxlength="120" />
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-tt-cancel" data-close-modal="timetable-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-tt-submit">Create</button>
         </div>
       </form>
     </div>
@@ -4194,6 +4242,33 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     }
   }
 
+  /** Day of week (0 = Sunday … 6 = Saturday) for an instant in an IANA timezone. */
+  function weekdayInTimezone(timezone, date = new Date()) {
+    const tz = timezone || detectTimezone();
+    try {
+      const name = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(date);
+      const idx = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(name);
+      return idx >= 0 ? idx : date.getDay();
+    } catch (_) {
+      return date.getDay();
+    }
+  }
+
+  /** Format a wall-clock 'HH:MM[:SS]' time for display (timetable entries
+      are local org-timezone times, so no timezone conversion applies). */
+  function formatTimeOfDay(hhmm, locale = 'en') {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(hhmm || ''));
+    if (!m) return String(hhmm || '');
+    const d = new Date(Date.UTC(2000, 0, 3, Number(m[1]), Number(m[2])));
+    try {
+      return new Intl.DateTimeFormat(locale === 'ur' ? 'ur-PK' : locale, {
+        hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+      }).format(d);
+    } catch (_) {
+      return `${m[1].padStart(2, '0')}:${m[2]}`;
+    }
+  }
+
   /** UTC ISO instant for a wall-clock date+time in an IANA timezone (e.g. assignment due end-of-day). */
   function zonedDateTimeToUtcIso(dateStr, timeStr, timezone) {
     const tz = timezone || detectTimezone();
@@ -5070,6 +5145,67 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     if (error) throw error;
   }
 
+  /* ---------------- Weekly Timetable (members read; staff write) ----------------
+     start_time/end_time are wall-clock times in the organization timezone. */
+
+  async function listTimetableEntries(orgId) {
+    if (!client) return [];
+    const { data, error } = await client
+      .from('timetable_entries')
+      .select('*')
+      .eq('organization_id', orgId)
+      .order('day_of_week', { ascending: true })
+      .order('start_time', { ascending: true });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function createTimetableEntry({ orgId, containerId = null, title = '', dayOfWeek, startTime, endTime, room = '', teacherName = '' } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const day = Number(dayOfWeek);
+    if (!Number.isInteger(day) || day < 0 || day > 6) throw new Error('INVALID_TIMETABLE_DAY');
+    const timeRe = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+    const start = String(startTime || '').trim();
+    const end = String(endTime || '').trim();
+    if (!timeRe.test(start) || !timeRe.test(end) || end <= start) {
+      throw new Error('INVALID_TIMETABLE_TIME');
+    }
+    const cleanTitle = String(title || '').trim();
+    const cleanRoom = String(room || '').trim();
+    const cleanTeacher = String(teacherName || '').trim();
+    if (cleanTitle.length > 180 || cleanRoom.length > 120 || cleanTeacher.length > 120) {
+      throw new Error('INVALID_TIMETABLE_TEXT');
+    }
+    const { data, error } = await client
+      .from('timetable_entries')
+      .insert({
+        organization_id: orgId,
+        container_id: containerId || null,
+        author_id: session.user.id,
+        title: cleanTitle,
+        day_of_week: day,
+        start_time: start,
+        end_time: end,
+        room: cleanRoom,
+        teacher_name: cleanTeacher,
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteTimetableEntry(entryId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { error } = await client
+      .from('timetable_entries')
+      .delete()
+      .eq('id', entryId);
+    if (error) throw error;
+  }
+
   /* ---------------- Lesson Notes (PRIVATE: own rows only, RLS-enforced) ---------------- */
 
   async function listLessonNotes(lessonId) {
@@ -5436,6 +5572,8 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     minorToMajor,
     normalizeCurrency,
     dateInTimezone,
+    weekdayInTimezone,
+    formatTimeOfDay,
     zonedDateTimeToUtcIso,
     formatUtcInTz,
     detectTimezone,
@@ -5485,6 +5623,9 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     createCommunityReply,
     deleteCommunityReply,
     getOrgLeaderboard,
+    listTimetableEntries,
+    createTimetableEntry,
+    deleteTimetableEntry,
     listAnnouncements,
     createAnnouncement,
     deleteAnnouncement,
@@ -5566,6 +5707,7 @@ window.PRISM_MODES = {
       certificates: false,
       gamification: true,
       aiTutor: true,
+      timetable: true,
     },
   },
   university: {
@@ -5614,6 +5756,7 @@ window.PRISM_MODES = {
       certificates: true,
       gamification: false,
       aiTutor: true,
+      timetable: true,
     },
   },
   academy: {
@@ -5662,6 +5805,7 @@ window.PRISM_MODES = {
       certificates: true,
       gamification: true,
       aiTutor: true,
+      timetable: true,
     },
   },
   creator: {
@@ -5710,6 +5854,7 @@ window.PRISM_MODES = {
       certificates: true,
       gamification: true,
       aiTutor: true,
+      timetable: false,
     },
   },
   corporate: {
@@ -5758,6 +5903,7 @@ window.PRISM_MODES = {
       certificates: true,
       gamification: true,
       aiTutor: true,
+      timetable: true,
     },
   },
   learner: {
@@ -5806,6 +5952,7 @@ window.PRISM_MODES = {
       certificates: false,
       gamification: true,
       aiTutor: true,
+      timetable: false,
     },
   },
 };
@@ -6240,6 +6387,31 @@ window.PRISM_I18N = {
     submittedWord: 'submitted',
     gradedWord: 'graded',
     attemptsWord: 'attempts',
+    timetable: 'Timetable',
+    timetableTitle: 'Weekly timetable',
+    timetableDesc: 'Weekly class schedule. Times are in the organization timezone',
+    addTimetableEntry: 'Add entry',
+    createTimetableTitle: 'Add timetable entry',
+    timetableEntryTitleField: 'Subject / title (optional)',
+    dayField: 'Day',
+    startTimeField: 'Start time',
+    endTimeField: 'End time',
+    roomField: 'Room / location',
+    teacherNameField: 'Teacher name',
+    todayTag: 'Today',
+    noTimetableEntries: 'No classes scheduled.',
+    noTimetableDay: 'No classes',
+    loadingTimetable: 'Loading timetable…',
+    timetableLoadError: 'Could not load the timetable. Check that supabase/timetable.sql has been applied.',
+    timetableAdded: 'Timetable entry added',
+    timetableDeleted: 'Timetable entry deleted',
+    deleteTimetableEntry: 'Delete entry',
+    confirmDeleteTimetable: 'Delete this timetable entry?',
+    invalidTimetable: 'Check the entry: end time must be after start time.',
+    modTimetable: 'Weekly Timetable',
+    modTimetableDesc: 'Staff publish the weekly class schedule; every member sees it with today highlighted.',
+    daySunday: 'Sunday', dayMonday: 'Monday', dayTuesday: 'Tuesday', dayWednesday: 'Wednesday',
+    dayThursday: 'Thursday', dayFriday: 'Friday', daySaturday: 'Saturday',
   },
   ur: {
     overview: 'جائزہ',
@@ -6664,6 +6836,31 @@ window.PRISM_I18N = {
     submittedWord: 'جمع',
     gradedWord: 'نمبر ملے',
     attemptsWord: 'کوششیں',
+    timetable: 'ٹائم ٹیبل',
+    timetableTitle: 'ہفتہ وار ٹائم ٹیبل',
+    timetableDesc: 'ہفتہ وار کلاسوں کا شیڈول۔ اوقات تنظیم کے ٹائم زون کے مطابق ہیں',
+    addTimetableEntry: 'اندراج شامل کریں',
+    createTimetableTitle: 'ٹائم ٹیبل اندراج شامل کریں',
+    timetableEntryTitleField: 'مضمون / عنوان (اختیاری)',
+    dayField: 'دن',
+    startTimeField: 'شروع کا وقت',
+    endTimeField: 'ختم ہونے کا وقت',
+    roomField: 'کمرہ / جگہ',
+    teacherNameField: 'استاد کا نام',
+    todayTag: 'آج',
+    noTimetableEntries: 'کوئی کلاس شیڈول نہیں۔',
+    noTimetableDay: 'کوئی کلاس نہیں',
+    loadingTimetable: 'ٹائم ٹیبل لوڈ ہو رہا ہے…',
+    timetableLoadError: 'ٹائم ٹیبل لوڈ نہیں ہو سکا۔ دیکھیں کہ supabase/timetable.sql لگ چکا ہے۔',
+    timetableAdded: 'ٹائم ٹیبل اندراج شامل ہو گیا',
+    timetableDeleted: 'ٹائم ٹیبل اندراج حذف ہو گیا',
+    deleteTimetableEntry: 'اندراج حذف کریں',
+    confirmDeleteTimetable: 'یہ ٹائم ٹیبل اندراج حذف کریں؟',
+    invalidTimetable: 'اندراج چیک کریں: ختم ہونے کا وقت شروع کے وقت کے بعد ہونا چاہیے۔',
+    modTimetable: 'ہفتہ وار ٹائم ٹیبل',
+    modTimetableDesc: 'عملہ ہفتہ وار کلاس شیڈول شائع کرتا ہے؛ ہر رکن آج کا دن نمایاں دیکھتا ہے۔',
+    daySunday: 'اتوار', dayMonday: 'پیر', dayTuesday: 'منگل', dayWednesday: 'بدھ',
+    dayThursday: 'جمعرات', dayFriday: 'جمعہ', daySaturday: 'ہفتہ',
   },
 };
 
@@ -6752,6 +6949,14 @@ window.PRISM_MODE_DATA = {
     announcements: [
       { id: 'ann-sch-1', author: 'Sana Tariq', authorRole: 'admin', title: 'Term 2 fee deadline — Friday', body: 'Please clear Term 2 tuition by Friday. JazzCash, EasyPaisa, Raast and bank challan receipts can be submitted from the Fees page.', pinned: true, time: '2h ago' },
       { id: 'ann-sch-2', author: 'Usman Malik', authorRole: 'teacher', title: 'Parent-Teacher Meeting — Saturday 10:00 AM', body: 'Progress sheets and attendance summaries will be reviewed in the main hall.', pinned: false, time: '1d ago' },
+    ],
+    timetable: [
+      { id: 'tt-sch-1', containerId: 'sch-mth', title: '', dayOfWeek: 1, startTime: '08:00', endTime: '08:45', room: 'Room 12', teacherName: 'Usman Malik' },
+      { id: 'tt-sch-2', containerId: 'sch-phy', title: 'Optics lab', dayOfWeek: 1, startTime: '09:00', endTime: '09:45', room: 'Physics Lab', teacherName: 'Ms. Sadia Raza' },
+      { id: 'tt-sch-3', containerId: 'sch-eng', title: '', dayOfWeek: 2, startTime: '08:00', endTime: '08:45', room: 'Room 9', teacherName: 'Mr. Tariq Mahmood' },
+      { id: 'tt-sch-4', containerId: 'sch-mth', title: 'Revision', dayOfWeek: 3, startTime: '08:00', endTime: '08:45', room: 'Room 12', teacherName: 'Usman Malik' },
+      { id: 'tt-sch-5', containerId: 'sch-pst', title: '', dayOfWeek: 5, startTime: '10:00', endTime: '10:45', room: 'Room 7', teacherName: 'Ms. Nadia Kamran' },
+      { id: 'tt-sch-6', containerId: 'sch-phy', title: '', dayOfWeek: 6, startTime: '09:00', endTime: '10:30', room: 'Physics Lab', teacherName: 'Ms. Sadia Raza' },
     ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 940, streak: 11, badge: 'Honor Roll' },
@@ -6843,6 +7048,12 @@ window.PRISM_MODE_DATA = {
       { id: 'ann-uni-1', author: 'Dr. Imran Qureshi', authorRole: 'teacher', title: 'Midterm seating plan released', body: 'Check your roll number and hall before the CS-204 midterm on Monday.', pinned: true, time: '3h ago' },
       { id: 'ann-uni-2', author: 'Horizon Tech University', authorRole: 'admin', title: 'Library hours extended', body: 'The central library now stays open until 10 PM during exam week.', pinned: false, time: '2d ago' },
     ],
+    timetable: [
+      { id: 'tt-uni-1', containerId: 'uni-dsa', title: 'Lecture', dayOfWeek: 1, startTime: '09:00', endTime: '10:30', room: 'CS Block A-204', teacherName: 'Dr. Imran Qureshi' },
+      { id: 'tt-uni-2', containerId: 'uni-la', title: '', dayOfWeek: 2, startTime: '11:00', endTime: '12:30', room: 'Math Wing 110', teacherName: 'Dr. Ayesha Noor' },
+      { id: 'tt-uni-3', containerId: 'uni-os', title: 'Lab', dayOfWeek: 4, startTime: '14:00', endTime: '16:00', room: 'Systems Lab 3', teacherName: 'Usman Malik' },
+      { id: 'tt-uni-4', containerId: 'uni-db', title: '', dayOfWeek: 5, startTime: '09:00', endTime: '10:30', room: 'CS Block B-101', teacherName: 'Prof. Hina Farooq' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 1620, streak: 14, badge: 'Dean’s List' },
       { name: 'Bilal Ahmed', xp: 1490, streak: 10, badge: 'TA Pick' },
@@ -6921,6 +7132,12 @@ window.PRISM_MODE_DATA = {
       { id: 'ann-aca-1', author: 'Apex Prep Academy', authorRole: 'admin', title: 'MDCAT mock test — Sunday 9 AM', body: 'Full-length mock with OMR practice. Bring your CNIC/B-Form copy and roll number slip.', pinned: true, time: '1h ago' },
       { id: 'ann-aca-2', author: 'Apex Prep Academy', authorRole: 'admin', title: 'Fee installment reminder', body: 'Second installment is due this week; submit your JazzCash/EasyPaisa receipt from the Fees page.', pinned: false, time: '1d ago' },
     ],
+    timetable: [
+      { id: 'tt-aca-1', containerId: 'aca-ecat', title: '', dayOfWeek: 1, startTime: '16:00', endTime: '17:30', room: 'Hall A', teacherName: 'Sir Kamran Zaidi' },
+      { id: 'tt-aca-2', containerId: 'aca-mdcat', title: '', dayOfWeek: 2, startTime: '16:00', endTime: '17:30', room: 'Hall B', teacherName: 'Dr. Rabia Siddiqui' },
+      { id: 'tt-aca-3', containerId: 'aca-sat', title: 'Timed drills', dayOfWeek: 6, startTime: '10:00', endTime: '12:00', room: 'Hall A', teacherName: 'Usman Malik' },
+      { id: 'tt-aca-4', containerId: 'aca-ielts', title: 'Speaking practice', dayOfWeek: 0, startTime: '11:00', endTime: '12:30', room: 'Room 4', teacherName: 'Ms. Sana Khalid' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 1180, streak: 16, badge: 'Top Scorer' },
       { name: 'Hassan Raza', xp: 1095, streak: 11, badge: 'Speed Demon' },
@@ -6997,6 +7214,10 @@ window.PRISM_MODE_DATA = {
       { id: 'ann-cre-1', author: 'Bilal Studio', authorRole: 'admin', title: 'New live Q&A session this Friday', body: 'Bring your project questions — the session link will appear in your course player.', pinned: true, time: '4h ago' },
       { id: 'ann-cre-2', author: 'Bilal Studio', authorRole: 'admin', title: 'Certificate verification is live', body: 'Every issued certificate now has a QR code anyone can scan to verify.', pinned: false, time: '3d ago' },
     ],
+    timetable: [
+      { id: 'tt-cr-1', containerId: 'cr-des', title: 'Live cohort call', dayOfWeek: 3, startTime: '19:00', endTime: '20:00', room: 'Online (Zoom)', teacherName: 'Bilal Studio' },
+      { id: 'tt-cr-2', containerId: 'cr-js', title: 'Office hours', dayOfWeek: 6, startTime: '17:00', endTime: '18:00', room: 'Online (Meet)', teacherName: 'Usman Malik' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 1480, streak: 12, badge: 'Top Builder' },
       { name: 'Danial Khan', xp: 1310, streak: 8, badge: 'Shipper' },
@@ -7070,6 +7291,10 @@ window.PRISM_MODE_DATA = {
       { id: 'ann-cor-1', author: 'Meridian Labs L&D', authorRole: 'admin', title: 'Compliance training due this month', body: 'All staff must complete the data-privacy module before month end.', pinned: true, time: '5h ago' },
       { id: 'ann-cor-2', author: 'Meridian Labs L&D', authorRole: 'admin', title: 'New onboarding track published', body: 'Managers: assign the updated onboarding track to new joiners.', pinned: false, time: '2d ago' },
     ],
+    timetable: [
+      { id: 'tt-co-1', containerId: 'co-onb', title: 'Onboarding session', dayOfWeek: 1, startTime: '10:00', endTime: '11:00', room: 'Training Room 2', teacherName: 'Platform Team' },
+      { id: 'tt-co-2', containerId: 'co-sec', title: '', dayOfWeek: 4, startTime: '15:00', endTime: '16:00', room: 'Online (Teams)', teacherName: 'Security Team' },
+    ],
     leaderboard: [
       { name: 'Engineering Team', xp: 2480, streak: 18, badge: '98% Compliant' },
       { name: 'Product Design', xp: 2190, streak: 12, badge: '95% Compliant' },
@@ -7117,6 +7342,10 @@ window.PRISM_MODE_DATA = {
       { id: 'ann-lrn-1', author: 'My Study Space', authorRole: 'admin', title: 'Keep the streak going', body: 'You are on a 14-day focus streak. One lesson today keeps it alive.', pinned: true, time: '1h ago' },
       { id: 'ann-lrn-2', author: 'My Study Space', authorRole: 'admin', title: 'Weekly goal check-in', body: 'Review your goals and pick one lesson to finish this week.', pinned: false, time: '1d ago' },
     ],
+    timetable: [
+      { id: 'tt-ln-1', containerId: 'ln-port', title: 'Deep work block', dayOfWeek: 2, startTime: '20:00', endTime: '21:30', room: 'Home desk', teacherName: 'Self-Guided' },
+      { id: 'tt-ln-2', containerId: 'ln-sys', title: 'Reading block', dayOfWeek: 0, startTime: '10:00', endTime: '11:00', room: 'Home desk', teacherName: 'Self-Guided' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 620, streak: 14, badge: 'Solo Focus' },
     ],
@@ -7140,6 +7369,7 @@ window.PRISM_MODE_DATA = {
     attendance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 15 2 2 4-4"/></svg>',
     fees: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>',
     certificates: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="8" r="5"/><path d="m8.2 12.6-1.2 8.4L12 18l5 3-1.2-8.4"/></svg>',
+    timetable: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><circle cx="12" cy="15.5" r="3.2"/><path d="M12 13.8v1.7l1.2.8"/></svg>',
     reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/></svg>',
     settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
     sun: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
@@ -7222,6 +7452,10 @@ window.PRISM_MODE_DATA = {
     reportQuizOrgId: null,
     reportQuizLoading: false,
     reportQuizError: false,
+    timetable: null, // weekly entries for active org (live only)
+    timetableLoading: false,
+    timetableError: false,
+    timetableOrgId: null,
     orgMembers: null, // admin member-management list for active org (live only)
     orgInvitations: null, // pending invitations for active org (live only)
     membersLoading: false,
@@ -7267,6 +7501,9 @@ window.PRISM_MODE_DATA = {
       if (merged.modeStates[id].data && (!merged.modeStates[id].data.quizzes || typeof merged.modeStates[id].data.quizzes !== 'object')) {
         merged.modeStates[id].data.quizzes = clone(window.PRISM_MODE_DATA[id].quizzes || {});
       }
+      if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.timetable)) {
+        merged.modeStates[id].data.timetable = clone(window.PRISM_MODE_DATA[id].timetable || []);
+      }
       if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.invitations)) {
         merged.modeStates[id].data.invitations = clone(window.PRISM_MODE_DATA[id].invitations || []);
       }
@@ -7302,6 +7539,7 @@ window.PRISM_MODE_DATA = {
         certificates: false,
         gamification: true,
         aiTutor: true,
+        timetable: true,
         payments_mor: false,
         regional_jazzcash: false,
         regional_easypaisa: false,
@@ -7330,6 +7568,7 @@ window.PRISM_MODE_DATA = {
     createAnnouncement: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateQa: () => ['admin', 'teacher'].includes(effectiveRole()),
     createQuiz: () => ['admin', 'teacher'].includes(effectiveRole()),
+    manageTimetable: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateCommunity: () => ['admin', 'teacher'].includes(effectiveRole()),
     manageSettings: () => effectiveRole() === 'admin',
     manageMembers: () => effectiveRole() === 'admin', // owner maps to admin in effectiveRole
@@ -7536,10 +7775,30 @@ window.PRISM_MODE_DATA = {
     set('btn-ct-cancel', t('cancel'));
     set('btn-ct-submit', t('create'));
 
+    set('timetable-modal-title', t('createTimetableTitle'));
+    set('lbl-tt-container', t('containerField'));
+    set('lbl-tt-title', t('timetableEntryTitleField'));
+    set('lbl-tt-day', t('dayField'));
+    set('lbl-tt-start', t('startTimeField'));
+    set('lbl-tt-end', t('endTimeField'));
+    set('lbl-tt-room', t('roomField'));
+    set('lbl-tt-teacher', t('teacherNameField'));
+    set('btn-tt-cancel', t('cancel'));
+    set('btn-tt-submit', t('create'));
+    const ttDay = document.getElementById('new-tt-day');
+    if (ttDay) {
+      const curDay = ttDay.value;
+      ttDay.innerHTML = [1, 2, 3, 4, 5, 6, 0]
+        .map((d) => `<option value="${d}">${esc(dayName(d))}</option>`).join('');
+      if (curDay !== '') ttDay.value = curDay;
+    }
+
     const allCourses = getActiveCoursesList();
     const courseOpts = allCourses.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('');
     const aCont = document.getElementById('new-assign-container');
     if (aCont) aCont.innerHTML = courseOpts;
+    const ttCont = document.getElementById('new-tt-container');
+    if (ttCont) ttCont.innerHTML = `<option value="">${esc(t('optionalNone'))}</option>` + courseOpts;
     const fCont = document.getElementById('new-fee-container');
     if (fCont) fCont.innerHTML = `<option value="">${esc(t('optionalNone'))}</option>` + courseOpts;
     const fCur = document.getElementById('new-fee-currency');
@@ -7693,6 +7952,7 @@ window.PRISM_MODE_DATA = {
       { id: 'attendance', label: t('attendance'), show: mods.attendance },
       { id: 'fees', label: t('fees'), show: mods.fees && can.viewFees() },
       { id: 'certificates', label: t('certificates'), show: mods.certificates },
+      { id: 'timetable', label: t('timetable'), show: mods.timetable !== false },
       { id: 'reports', label: t('reports'), show: true },
       { id: 'settings', label: t('settings'), show: can.manageSettings() },
     ];
@@ -9450,6 +9710,98 @@ window.PRISM_MODE_DATA = {
     `;
   }
 
+  /* ---------------- TIMETABLE ---------------- */
+  function dayName(day) {
+    return t(['daySunday', 'dayMonday', 'dayTuesday', 'dayWednesday', 'dayThursday', 'dayFriday', 'daySaturday'][day] || 'dayMonday');
+  }
+
+  function clearTimetable() {
+    live.timetable = null;
+    live.timetableLoading = false;
+    live.timetableError = false;
+    live.timetableOrgId = null;
+  }
+
+  function ensureTimetable(force = false) {
+    if (!isLiveAuthed() || !activeOrg()) return;
+    if (live.timetableLoading) return;
+    if (live.timetable && live.timetableOrgId === activeOrg().id && !force) return;
+    const orgId = activeOrg().id;
+    live.timetableLoading = true;
+    DB.listTimetableEntries(orgId)
+      .then((rows) => {
+        if (!activeOrg() || activeOrg().id !== orgId) return;
+        live.timetable = rows || [];
+        live.timetableOrgId = orgId;
+        live.timetableError = false;
+      })
+      .catch(() => { live.timetableError = true; live.timetableOrgId = orgId; })
+      .finally(() => {
+        live.timetableLoading = false;
+        if (state.view === 'timetable') renderMain();
+      });
+  }
+
+  function renderTimetable() {
+    const liveMode = isLiveAuthed() && activeOrg();
+    if (liveMode) ensureTimetable();
+    const tz = liveMode ? (activeOrg().timezone || DB.detectTimezone()) : DB.detectTimezone();
+    const today = DB.weekdayInTimezone(tz);
+    const courseTitle = {};
+    getActiveCoursesList().forEach((c) => { courseTitle[c.id] = c.title; });
+    const raw = liveMode ? (live.timetable || []) : (ms().data.timetable || []);
+    const entries = raw.map((e) => liveMode ? {
+      id: e.id,
+      course: courseTitle[e.container_id] || '',
+      title: e.title || '',
+      day: Number(e.day_of_week),
+      start: String(e.start_time || '').slice(0, 5),
+      end: String(e.end_time || '').slice(0, 5),
+      room: e.room || '',
+      teacher: e.teacher_name || '',
+    } : {
+      id: e.id,
+      course: courseTitle[e.containerId] || '',
+      title: e.title || '',
+      day: Number(e.dayOfWeek),
+      start: e.startTime || '',
+      end: e.endTime || '',
+      room: e.room || '',
+      teacher: e.teacherName || '',
+    }).sort((a, b) => (a.day - b.day) || a.start.localeCompare(b.start));
+    const staff = can.manageTimetable();
+    const dayCard = (day) => {
+      const rows = entries.filter((e) => e.day === day);
+      const isToday = day === today;
+      return `<div class="card card-pad stack" style="gap:8px;${isToday ? 'border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)' : ''}" data-timetable-day="${day}" ${isToday ? 'data-timetable-today="true"' : ''}>
+        <div class="row-between"><strong>${esc(dayName(day))}</strong>${isToday ? `<span class="tag tag-teal">${esc(t('todayTag'))}</span>` : ''}</div>
+        ${rows.length ? rows.map((e) => `<div style="border-top:1px solid var(--border);padding-top:8px">
+          <div class="mono small"><bdi dir="ltr">${esc(DB.formatTimeOfDay(e.start, state.lang))} – ${esc(DB.formatTimeOfDay(e.end, state.lang))}</bdi></div>
+          <div style="font-weight:600;font-size:13.5px">${esc(e.title || e.course || t('timetable'))}</div>
+          ${e.title && e.course ? `<div class="small muted">${esc(e.course)}</div>` : ''}
+          ${e.teacher ? `<div class="small muted">${esc(e.teacher)}</div>` : ''}
+          ${e.room ? `<div class="small muted">${esc(e.room)}</div>` : ''}
+          ${staff ? `<button type="button" class="btn btn-danger btn-sm" style="margin-top:6px" data-delete-timetable="${esc(e.id)}">${esc(t('deleteTimetableEntry'))}</button>` : ''}
+        </div>`).join('') : `<div class="small muted">${esc(t('noTimetableDay'))}</div>`}
+      </div>`;
+    };
+    return `<section class="stack">
+      <div class="row-between" style="flex-wrap:wrap;gap:10px">
+        <div>
+          <h1 class="page-title">${esc(t('timetableTitle'))} ${liveMode ? `<span class="tag tag-success">${esc(t('liveSliceBadge'))}</span>` : ''}</h1>
+          <p class="page-subtitle">${esc(t('timetableDesc'))} (<span class="mono"><bdi dir="ltr">${esc(tz)}</bdi></span>).</p>
+        </div>
+        ${staff ? `<button type="button" class="btn btn-primary" data-open-modal="timetable-modal">${esc(t('addTimetableEntry'))}</button>` : ''}
+      </div>
+      ${liveMode && live.timetableError ? `<div class="mock-banner">${esc(t('timetableLoadError'))}</div>` : ''}
+      ${liveMode && live.timetableLoading && !live.timetable ? `<div class="card card-pad muted" role="status">${esc(t('loadingTimetable'))}</div>` : `
+      ${!entries.length ? `<div class="card card-pad muted">${esc(t('noTimetableEntries'))}</div>` : ''}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:start">
+        ${[1, 2, 3, 4, 5, 6, 0].map(dayCard).join('')}
+      </div>`}
+    </section>`;
+  }
+
   /* ---------------- REPORTS ---------------- */
   function ensureReportQuizAttempts() {
     const org = activeOrg();
@@ -9596,6 +9948,7 @@ window.PRISM_MODE_DATA = {
       { key: 'certificates', title: t('modCertificates'), desc: t('modCertificatesDesc') },
       { key: 'gamification', title: t('modGamification'), desc: t('modGamificationDesc') },
       { key: 'aiTutor', title: t('modAiTutor'), desc: t('modAiTutorDesc') },
+      { key: 'timetable', title: t('modTimetable'), desc: t('modTimetableDesc') },
       { key: 'payments_mor', title: t('modRegionalPaymentsMoR'), desc: t('modRegionalPaymentsMoRDesc') },
       { key: 'regional_jazzcash', title: t('modRegionalJazzCash'), desc: t('modRegionalJazzCashDesc') },
       { key: 'regional_easypaisa', title: t('modRegionalEasyPaisa'), desc: t('modRegionalEasyPaisaDesc') },
@@ -9656,6 +10009,7 @@ window.PRISM_MODE_DATA = {
       case 'attendance': main.innerHTML = renderAttendance(); break;
       case 'fees': main.innerHTML = renderFees(); break;
       case 'certificates': main.innerHTML = renderCertificates(); break;
+      case 'timetable': main.innerHTML = renderTimetable(); break;
       case 'reports': main.innerHTML = renderReports(); break;
       case 'settings': main.innerHTML = renderSettings(); break;
       default: main.innerHTML = renderOverview(); break;
@@ -9734,7 +10088,7 @@ window.PRISM_MODE_DATA = {
         live.orgs = [];
         live.activeOrgId = null;
         live.members = [];
-        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement();
+        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
         return;
       }
       const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
@@ -9822,6 +10176,7 @@ window.PRISM_MODE_DATA = {
     actions.push({ label: t('overview'), sub: 'View', run: () => { state.view = 'overview'; render(); } });
     actions.push({ label: tr.assignments, sub: 'View', run: () => { state.view = 'assignments'; render(); } });
     if (mods.certificates) actions.push({ label: t('certificates'), sub: 'View', run: () => { state.view = 'certificates'; render(); } });
+    if (mods.timetable !== false) actions.push({ label: t('timetable'), sub: 'View', run: () => { state.view = 'timetable'; render(); } });
     actions.push({ label: t('reports'), sub: 'View', run: () => { state.view = 'reports'; render(); } });
     if (mods.fees && can.viewFees()) actions.push({ label: t('fees'), sub: 'View', run: () => { state.view = 'fees'; render(); } });
     if (!isLiveAuthed()) {
@@ -9871,7 +10226,7 @@ window.PRISM_MODE_DATA = {
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
-      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement();
+      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
       live.attendanceDateTouched = false;
       live.attendanceContainerId = null;
       closeSidebar();
@@ -9886,7 +10241,7 @@ window.PRISM_MODE_DATA = {
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
-    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement();
+    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
@@ -9919,6 +10274,7 @@ window.PRISM_MODE_DATA = {
       if (target === 'lesson-modal' && !can.addLesson()) return;
       if (target === 'announcement-modal' && !can.createAnnouncement()) return;
       if (target === 'quiz-modal' && !can.createQuiz()) return;
+      if (target === 'timetable-modal' && !can.manageTimetable()) return;
       if (target === 'quiz-modal') initQuizBuilder();
       if (target === 'auth-modal') { live.authError = ''; live.authNotice = ''; renderAuthModal(); }
       syncModalLabels();
@@ -10121,6 +10477,29 @@ window.PRISM_MODE_DATA = {
           if (!item || !(can.manageSettings() || item.author === myName)) return;
           ms().data.announcements = list.filter((a) => a.id !== annId);
           showToast(t('announcementDeleted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const delTtBtn = e.target.closest('[data-delete-timetable]');
+    if (delTtBtn) {
+      if (!can.manageTimetable()) return;
+      if (!window.confirm(t('confirmDeleteTimetable'))) return;
+      const entryId = delTtBtn.dataset.deleteTimetable;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteTimetableEntry(entryId);
+          live.timetable = (live.timetable || []).filter((x) => x.id !== entryId);
+          showToast(t('timetableDeleted'));
+          renderMain();
+          ensureTimetable(true);
+        } else {
+          ms().data.timetable = (ms().data.timetable || []).filter((x) => x.id !== entryId);
+          showToast(t('timetableDeleted'));
           renderMain(); saveState();
         }
       } catch (err) {
@@ -11286,6 +11665,51 @@ window.PRISM_MODE_DATA = {
       return;
     }
 
+    if (e.target.id === 'timetable-form') {
+      if (!can.manageTimetable()) return;
+      const ttContainer = document.getElementById('new-tt-container').value || null;
+      const ttTitle = document.getElementById('new-tt-title').value.trim();
+      const ttDay = Number(document.getElementById('new-tt-day').value);
+      const ttStart = document.getElementById('new-tt-start').value;
+      const ttEnd = document.getElementById('new-tt-end').value;
+      const ttRoom = document.getElementById('new-tt-room').value.trim();
+      const ttTeacher = document.getElementById('new-tt-teacher').value.trim();
+      if (!Number.isInteger(ttDay) || ttDay < 0 || ttDay > 6 || !ttStart || !ttEnd || ttEnd <= ttStart) {
+        showToast(t('invalidTimetable'));
+        return;
+      }
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          const created = await DB.createTimetableEntry({
+            orgId: activeOrg().id, containerId: ttContainer, title: ttTitle,
+            dayOfWeek: ttDay, startTime: ttStart, endTime: ttEnd,
+            room: ttRoom, teacherName: ttTeacher,
+          });
+          if (!live.timetable) live.timetable = [];
+          if (!live.timetable.find((x) => x.id === created.id)) live.timetable.push(created);
+          e.target.reset();
+          document.getElementById('timetable-modal').classList.remove('open');
+          showToast(t('timetableAdded'));
+          renderMain();
+          ensureTimetable(true);
+        } else {
+          ms().data.timetable = ms().data.timetable || [];
+          ms().data.timetable.push({
+            id: `tt-${Date.now()}`, containerId: ttContainer, title: ttTitle,
+            dayOfWeek: ttDay, startTime: ttStart, endTime: ttEnd,
+            room: ttRoom, teacherName: ttTeacher,
+          });
+          e.target.reset();
+          document.getElementById('timetable-modal').classList.remove('open');
+          showToast(t('timetableAdded'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(String(err.message || '').startsWith('INVALID_TIMETABLE') ? t('invalidTimetable') : err.message);
+      }
+      return;
+    }
+
     if (e.target.id === 'announcement-form') {
       if (!can.createAnnouncement()) return;
       const annTitle = document.getElementById('new-announcement-title').value.trim();
@@ -11413,6 +11837,5 @@ window.PRISM_MODE_DATA = {
 })();
 
 </script>
-  
 </body>
 </html>

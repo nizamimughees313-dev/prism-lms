@@ -140,6 +140,33 @@
     }
   }
 
+  /** Day of week (0 = Sunday … 6 = Saturday) for an instant in an IANA timezone. */
+  function weekdayInTimezone(timezone, date = new Date()) {
+    const tz = timezone || detectTimezone();
+    try {
+      const name = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(date);
+      const idx = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(name);
+      return idx >= 0 ? idx : date.getDay();
+    } catch (_) {
+      return date.getDay();
+    }
+  }
+
+  /** Format a wall-clock 'HH:MM[:SS]' time for display (timetable entries
+      are local org-timezone times, so no timezone conversion applies). */
+  function formatTimeOfDay(hhmm, locale = 'en') {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(hhmm || ''));
+    if (!m) return String(hhmm || '');
+    const d = new Date(Date.UTC(2000, 0, 3, Number(m[1]), Number(m[2])));
+    try {
+      return new Intl.DateTimeFormat(locale === 'ur' ? 'ur-PK' : locale, {
+        hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+      }).format(d);
+    } catch (_) {
+      return `${m[1].padStart(2, '0')}:${m[2]}`;
+    }
+  }
+
   /** UTC ISO instant for a wall-clock date+time in an IANA timezone (e.g. assignment due end-of-day). */
   function zonedDateTimeToUtcIso(dateStr, timeStr, timezone) {
     const tz = timezone || detectTimezone();
@@ -1016,6 +1043,67 @@
     if (error) throw error;
   }
 
+  /* ---------------- Weekly Timetable (members read; staff write) ----------------
+     start_time/end_time are wall-clock times in the organization timezone. */
+
+  async function listTimetableEntries(orgId) {
+    if (!client) return [];
+    const { data, error } = await client
+      .from('timetable_entries')
+      .select('*')
+      .eq('organization_id', orgId)
+      .order('day_of_week', { ascending: true })
+      .order('start_time', { ascending: true });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function createTimetableEntry({ orgId, containerId = null, title = '', dayOfWeek, startTime, endTime, room = '', teacherName = '' } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const day = Number(dayOfWeek);
+    if (!Number.isInteger(day) || day < 0 || day > 6) throw new Error('INVALID_TIMETABLE_DAY');
+    const timeRe = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+    const start = String(startTime || '').trim();
+    const end = String(endTime || '').trim();
+    if (!timeRe.test(start) || !timeRe.test(end) || end <= start) {
+      throw new Error('INVALID_TIMETABLE_TIME');
+    }
+    const cleanTitle = String(title || '').trim();
+    const cleanRoom = String(room || '').trim();
+    const cleanTeacher = String(teacherName || '').trim();
+    if (cleanTitle.length > 180 || cleanRoom.length > 120 || cleanTeacher.length > 120) {
+      throw new Error('INVALID_TIMETABLE_TEXT');
+    }
+    const { data, error } = await client
+      .from('timetable_entries')
+      .insert({
+        organization_id: orgId,
+        container_id: containerId || null,
+        author_id: session.user.id,
+        title: cleanTitle,
+        day_of_week: day,
+        start_time: start,
+        end_time: end,
+        room: cleanRoom,
+        teacher_name: cleanTeacher,
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteTimetableEntry(entryId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { error } = await client
+      .from('timetable_entries')
+      .delete()
+      .eq('id', entryId);
+    if (error) throw error;
+  }
+
   /* ---------------- Lesson Notes (PRIVATE: own rows only, RLS-enforced) ---------------- */
 
   async function listLessonNotes(lessonId) {
@@ -1382,6 +1470,8 @@
     minorToMajor,
     normalizeCurrency,
     dateInTimezone,
+    weekdayInTimezone,
+    formatTimeOfDay,
     zonedDateTimeToUtcIso,
     formatUtcInTz,
     detectTimezone,
@@ -1431,6 +1521,9 @@
     createCommunityReply,
     deleteCommunityReply,
     getOrgLeaderboard,
+    listTimetableEntries,
+    createTimetableEntry,
+    deleteTimetableEntry,
     listAnnouncements,
     createAnnouncement,
     deleteAnnouncement,

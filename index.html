@@ -508,6 +508,54 @@
     </div>
   </div>
 
+  <!-- Add Timetable Entry Modal (staff: owner/admin/teacher) -->
+  <div id="timetable-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="timetable-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="timetable-modal-title" class="modal-title">Add timetable entry</h2>
+        <button class="icon-btn" type="button" data-close-modal="timetable-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="timetable-form" class="stack">
+        <div>
+          <label class="field-label" id="lbl-tt-container" for="new-tt-container">Course / Class</label>
+          <select id="new-tt-container" class="select"></select>
+        </div>
+        <div>
+          <label class="field-label" id="lbl-tt-title" for="new-tt-title">Subject / title (optional)</label>
+          <input id="new-tt-title" class="input" maxlength="180" />
+        </div>
+        <div>
+          <label class="field-label" id="lbl-tt-day" for="new-tt-day">Day</label>
+          <select id="new-tt-day" class="select" required></select>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-tt-start" for="new-tt-start">Start time</label>
+            <input id="new-tt-start" class="input mono" type="time" value="09:00" required />
+          </div>
+          <div>
+            <label class="field-label" id="lbl-tt-end" for="new-tt-end">End time</label>
+            <input id="new-tt-end" class="input mono" type="time" value="10:00" required />
+          </div>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-tt-room" for="new-tt-room">Room / location</label>
+            <input id="new-tt-room" class="input" maxlength="120" />
+          </div>
+          <div>
+            <label class="field-label" id="lbl-tt-teacher" for="new-tt-teacher">Teacher name</label>
+            <input id="new-tt-teacher" class="input" maxlength="120" />
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-tt-cancel" data-close-modal="timetable-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-tt-submit">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Command Palette (Ctrl+K) -->
   <div id="cmd-modal" class="backdrop" role="dialog" aria-modal="true" aria-label="Quick search command palette">
     <div class="modal" style="padding:14px">

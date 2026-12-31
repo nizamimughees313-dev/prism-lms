@@ -47,6 +47,7 @@ window.PRISM_MODES = {
       certificates: false,
       gamification: true,
       aiTutor: true,
+      timetable: true,
     },
   },
   university: {
@@ -95,6 +96,7 @@ window.PRISM_MODES = {
       certificates: true,
       gamification: false,
       aiTutor: true,
+      timetable: true,
     },
   },
   academy: {
@@ -143,6 +145,7 @@ window.PRISM_MODES = {
       certificates: true,
       gamification: true,
       aiTutor: true,
+      timetable: true,
     },
   },
   creator: {
@@ -191,6 +194,7 @@ window.PRISM_MODES = {
       certificates: true,
       gamification: true,
       aiTutor: true,
+      timetable: false,
     },
   },
   corporate: {
@@ -239,6 +243,7 @@ window.PRISM_MODES = {
       certificates: true,
       gamification: true,
       aiTutor: true,
+      timetable: true,
     },
   },
   learner: {
@@ -287,6 +292,7 @@ window.PRISM_MODES = {
       certificates: false,
       gamification: true,
       aiTutor: true,
+      timetable: false,
     },
   },
 };
@@ -721,6 +727,31 @@ window.PRISM_I18N = {
     submittedWord: 'submitted',
     gradedWord: 'graded',
     attemptsWord: 'attempts',
+    timetable: 'Timetable',
+    timetableTitle: 'Weekly timetable',
+    timetableDesc: 'Weekly class schedule. Times are in the organization timezone',
+    addTimetableEntry: 'Add entry',
+    createTimetableTitle: 'Add timetable entry',
+    timetableEntryTitleField: 'Subject / title (optional)',
+    dayField: 'Day',
+    startTimeField: 'Start time',
+    endTimeField: 'End time',
+    roomField: 'Room / location',
+    teacherNameField: 'Teacher name',
+    todayTag: 'Today',
+    noTimetableEntries: 'No classes scheduled.',
+    noTimetableDay: 'No classes',
+    loadingTimetable: 'Loading timetable…',
+    timetableLoadError: 'Could not load the timetable. Check that supabase/timetable.sql has been applied.',
+    timetableAdded: 'Timetable entry added',
+    timetableDeleted: 'Timetable entry deleted',
+    deleteTimetableEntry: 'Delete entry',
+    confirmDeleteTimetable: 'Delete this timetable entry?',
+    invalidTimetable: 'Check the entry: end time must be after start time.',
+    modTimetable: 'Weekly Timetable',
+    modTimetableDesc: 'Staff publish the weekly class schedule; every member sees it with today highlighted.',
+    daySunday: 'Sunday', dayMonday: 'Monday', dayTuesday: 'Tuesday', dayWednesday: 'Wednesday',
+    dayThursday: 'Thursday', dayFriday: 'Friday', daySaturday: 'Saturday',
   },
   ur: {
     overview: 'جائزہ',
@@ -1145,6 +1176,31 @@ window.PRISM_I18N = {
     submittedWord: 'جمع',
     gradedWord: 'نمبر ملے',
     attemptsWord: 'کوششیں',
+    timetable: 'ٹائم ٹیبل',
+    timetableTitle: 'ہفتہ وار ٹائم ٹیبل',
+    timetableDesc: 'ہفتہ وار کلاسوں کا شیڈول۔ اوقات تنظیم کے ٹائم زون کے مطابق ہیں',
+    addTimetableEntry: 'اندراج شامل کریں',
+    createTimetableTitle: 'ٹائم ٹیبل اندراج شامل کریں',
+    timetableEntryTitleField: 'مضمون / عنوان (اختیاری)',
+    dayField: 'دن',
+    startTimeField: 'شروع کا وقت',
+    endTimeField: 'ختم ہونے کا وقت',
+    roomField: 'کمرہ / جگہ',
+    teacherNameField: 'استاد کا نام',
+    todayTag: 'آج',
+    noTimetableEntries: 'کوئی کلاس شیڈول نہیں۔',
+    noTimetableDay: 'کوئی کلاس نہیں',
+    loadingTimetable: 'ٹائم ٹیبل لوڈ ہو رہا ہے…',
+    timetableLoadError: 'ٹائم ٹیبل لوڈ نہیں ہو سکا۔ دیکھیں کہ supabase/timetable.sql لگ چکا ہے۔',
+    timetableAdded: 'ٹائم ٹیبل اندراج شامل ہو گیا',
+    timetableDeleted: 'ٹائم ٹیبل اندراج حذف ہو گیا',
+    deleteTimetableEntry: 'اندراج حذف کریں',
+    confirmDeleteTimetable: 'یہ ٹائم ٹیبل اندراج حذف کریں؟',
+    invalidTimetable: 'اندراج چیک کریں: ختم ہونے کا وقت شروع کے وقت کے بعد ہونا چاہیے۔',
+    modTimetable: 'ہفتہ وار ٹائم ٹیبل',
+    modTimetableDesc: 'عملہ ہفتہ وار کلاس شیڈول شائع کرتا ہے؛ ہر رکن آج کا دن نمایاں دیکھتا ہے۔',
+    daySunday: 'اتوار', dayMonday: 'پیر', dayTuesday: 'منگل', dayWednesday: 'بدھ',
+    dayThursday: 'جمعرات', dayFriday: 'جمعہ', daySaturday: 'ہفتہ',
   },
 };
 
@@ -1233,6 +1289,14 @@ window.PRISM_MODE_DATA = {
     announcements: [
       { id: 'ann-sch-1', author: 'Sana Tariq', authorRole: 'admin', title: 'Term 2 fee deadline — Friday', body: 'Please clear Term 2 tuition by Friday. JazzCash, EasyPaisa, Raast and bank challan receipts can be submitted from the Fees page.', pinned: true, time: '2h ago' },
       { id: 'ann-sch-2', author: 'Usman Malik', authorRole: 'teacher', title: 'Parent-Teacher Meeting — Saturday 10:00 AM', body: 'Progress sheets and attendance summaries will be reviewed in the main hall.', pinned: false, time: '1d ago' },
+    ],
+    timetable: [
+      { id: 'tt-sch-1', containerId: 'sch-mth', title: '', dayOfWeek: 1, startTime: '08:00', endTime: '08:45', room: 'Room 12', teacherName: 'Usman Malik' },
+      { id: 'tt-sch-2', containerId: 'sch-phy', title: 'Optics lab', dayOfWeek: 1, startTime: '09:00', endTime: '09:45', room: 'Physics Lab', teacherName: 'Ms. Sadia Raza' },
+      { id: 'tt-sch-3', containerId: 'sch-eng', title: '', dayOfWeek: 2, startTime: '08:00', endTime: '08:45', room: 'Room 9', teacherName: 'Mr. Tariq Mahmood' },
+      { id: 'tt-sch-4', containerId: 'sch-mth', title: 'Revision', dayOfWeek: 3, startTime: '08:00', endTime: '08:45', room: 'Room 12', teacherName: 'Usman Malik' },
+      { id: 'tt-sch-5', containerId: 'sch-pst', title: '', dayOfWeek: 5, startTime: '10:00', endTime: '10:45', room: 'Room 7', teacherName: 'Ms. Nadia Kamran' },
+      { id: 'tt-sch-6', containerId: 'sch-phy', title: '', dayOfWeek: 6, startTime: '09:00', endTime: '10:30', room: 'Physics Lab', teacherName: 'Ms. Sadia Raza' },
     ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 940, streak: 11, badge: 'Honor Roll' },
@@ -1324,6 +1388,12 @@ window.PRISM_MODE_DATA = {
       { id: 'ann-uni-1', author: 'Dr. Imran Qureshi', authorRole: 'teacher', title: 'Midterm seating plan released', body: 'Check your roll number and hall before the CS-204 midterm on Monday.', pinned: true, time: '3h ago' },
       { id: 'ann-uni-2', author: 'Horizon Tech University', authorRole: 'admin', title: 'Library hours extended', body: 'The central library now stays open until 10 PM during exam week.', pinned: false, time: '2d ago' },
     ],
+    timetable: [
+      { id: 'tt-uni-1', containerId: 'uni-dsa', title: 'Lecture', dayOfWeek: 1, startTime: '09:00', endTime: '10:30', room: 'CS Block A-204', teacherName: 'Dr. Imran Qureshi' },
+      { id: 'tt-uni-2', containerId: 'uni-la', title: '', dayOfWeek: 2, startTime: '11:00', endTime: '12:30', room: 'Math Wing 110', teacherName: 'Dr. Ayesha Noor' },
+      { id: 'tt-uni-3', containerId: 'uni-os', title: 'Lab', dayOfWeek: 4, startTime: '14:00', endTime: '16:00', room: 'Systems Lab 3', teacherName: 'Usman Malik' },
+      { id: 'tt-uni-4', containerId: 'uni-db', title: '', dayOfWeek: 5, startTime: '09:00', endTime: '10:30', room: 'CS Block B-101', teacherName: 'Prof. Hina Farooq' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 1620, streak: 14, badge: 'Dean’s List' },
       { name: 'Bilal Ahmed', xp: 1490, streak: 10, badge: 'TA Pick' },
@@ -1402,6 +1472,12 @@ window.PRISM_MODE_DATA = {
       { id: 'ann-aca-1', author: 'Apex Prep Academy', authorRole: 'admin', title: 'MDCAT mock test — Sunday 9 AM', body: 'Full-length mock with OMR practice. Bring your CNIC/B-Form copy and roll number slip.', pinned: true, time: '1h ago' },
       { id: 'ann-aca-2', author: 'Apex Prep Academy', authorRole: 'admin', title: 'Fee installment reminder', body: 'Second installment is due this week; submit your JazzCash/EasyPaisa receipt from the Fees page.', pinned: false, time: '1d ago' },
     ],
+    timetable: [
+      { id: 'tt-aca-1', containerId: 'aca-ecat', title: '', dayOfWeek: 1, startTime: '16:00', endTime: '17:30', room: 'Hall A', teacherName: 'Sir Kamran Zaidi' },
+      { id: 'tt-aca-2', containerId: 'aca-mdcat', title: '', dayOfWeek: 2, startTime: '16:00', endTime: '17:30', room: 'Hall B', teacherName: 'Dr. Rabia Siddiqui' },
+      { id: 'tt-aca-3', containerId: 'aca-sat', title: 'Timed drills', dayOfWeek: 6, startTime: '10:00', endTime: '12:00', room: 'Hall A', teacherName: 'Usman Malik' },
+      { id: 'tt-aca-4', containerId: 'aca-ielts', title: 'Speaking practice', dayOfWeek: 0, startTime: '11:00', endTime: '12:30', room: 'Room 4', teacherName: 'Ms. Sana Khalid' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 1180, streak: 16, badge: 'Top Scorer' },
       { name: 'Hassan Raza', xp: 1095, streak: 11, badge: 'Speed Demon' },
@@ -1478,6 +1554,10 @@ window.PRISM_MODE_DATA = {
       { id: 'ann-cre-1', author: 'Bilal Studio', authorRole: 'admin', title: 'New live Q&A session this Friday', body: 'Bring your project questions — the session link will appear in your course player.', pinned: true, time: '4h ago' },
       { id: 'ann-cre-2', author: 'Bilal Studio', authorRole: 'admin', title: 'Certificate verification is live', body: 'Every issued certificate now has a QR code anyone can scan to verify.', pinned: false, time: '3d ago' },
     ],
+    timetable: [
+      { id: 'tt-cr-1', containerId: 'cr-des', title: 'Live cohort call', dayOfWeek: 3, startTime: '19:00', endTime: '20:00', room: 'Online (Zoom)', teacherName: 'Bilal Studio' },
+      { id: 'tt-cr-2', containerId: 'cr-js', title: 'Office hours', dayOfWeek: 6, startTime: '17:00', endTime: '18:00', room: 'Online (Meet)', teacherName: 'Usman Malik' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 1480, streak: 12, badge: 'Top Builder' },
       { name: 'Danial Khan', xp: 1310, streak: 8, badge: 'Shipper' },
@@ -1551,6 +1631,10 @@ window.PRISM_MODE_DATA = {
       { id: 'ann-cor-1', author: 'Meridian Labs L&D', authorRole: 'admin', title: 'Compliance training due this month', body: 'All staff must complete the data-privacy module before month end.', pinned: true, time: '5h ago' },
       { id: 'ann-cor-2', author: 'Meridian Labs L&D', authorRole: 'admin', title: 'New onboarding track published', body: 'Managers: assign the updated onboarding track to new joiners.', pinned: false, time: '2d ago' },
     ],
+    timetable: [
+      { id: 'tt-co-1', containerId: 'co-onb', title: 'Onboarding session', dayOfWeek: 1, startTime: '10:00', endTime: '11:00', room: 'Training Room 2', teacherName: 'Platform Team' },
+      { id: 'tt-co-2', containerId: 'co-sec', title: '', dayOfWeek: 4, startTime: '15:00', endTime: '16:00', room: 'Online (Teams)', teacherName: 'Security Team' },
+    ],
     leaderboard: [
       { name: 'Engineering Team', xp: 2480, streak: 18, badge: '98% Compliant' },
       { name: 'Product Design', xp: 2190, streak: 12, badge: '95% Compliant' },
@@ -1597,6 +1681,10 @@ window.PRISM_MODE_DATA = {
     announcements: [
       { id: 'ann-lrn-1', author: 'My Study Space', authorRole: 'admin', title: 'Keep the streak going', body: 'You are on a 14-day focus streak. One lesson today keeps it alive.', pinned: true, time: '1h ago' },
       { id: 'ann-lrn-2', author: 'My Study Space', authorRole: 'admin', title: 'Weekly goal check-in', body: 'Review your goals and pick one lesson to finish this week.', pinned: false, time: '1d ago' },
+    ],
+    timetable: [
+      { id: 'tt-ln-1', containerId: 'ln-port', title: 'Deep work block', dayOfWeek: 2, startTime: '20:00', endTime: '21:30', room: 'Home desk', teacherName: 'Self-Guided' },
+      { id: 'tt-ln-2', containerId: 'ln-sys', title: 'Reading block', dayOfWeek: 0, startTime: '10:00', endTime: '11:00', room: 'Home desk', teacherName: 'Self-Guided' },
     ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 620, streak: 14, badge: 'Solo Focus' },

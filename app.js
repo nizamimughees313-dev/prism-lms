@@ -12,6 +12,7 @@
     attendance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 15 2 2 4-4"/></svg>',
     fees: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>',
     certificates: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="8" r="5"/><path d="m8.2 12.6-1.2 8.4L12 18l5 3-1.2-8.4"/></svg>',
+    timetable: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><circle cx="12" cy="15.5" r="3.2"/><path d="M12 13.8v1.7l1.2.8"/></svg>',
     reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/></svg>',
     settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
     sun: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
@@ -94,6 +95,10 @@
     reportQuizOrgId: null,
     reportQuizLoading: false,
     reportQuizError: false,
+    timetable: null, // weekly entries for active org (live only)
+    timetableLoading: false,
+    timetableError: false,
+    timetableOrgId: null,
     orgMembers: null, // admin member-management list for active org (live only)
     orgInvitations: null, // pending invitations for active org (live only)
     membersLoading: false,
@@ -139,6 +144,9 @@
       if (merged.modeStates[id].data && (!merged.modeStates[id].data.quizzes || typeof merged.modeStates[id].data.quizzes !== 'object')) {
         merged.modeStates[id].data.quizzes = clone(window.PRISM_MODE_DATA[id].quizzes || {});
       }
+      if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.timetable)) {
+        merged.modeStates[id].data.timetable = clone(window.PRISM_MODE_DATA[id].timetable || []);
+      }
       if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.invitations)) {
         merged.modeStates[id].data.invitations = clone(window.PRISM_MODE_DATA[id].invitations || []);
       }
@@ -174,6 +182,7 @@
         certificates: false,
         gamification: true,
         aiTutor: true,
+        timetable: true,
         payments_mor: false,
         regional_jazzcash: false,
         regional_easypaisa: false,
@@ -202,6 +211,7 @@
     createAnnouncement: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateQa: () => ['admin', 'teacher'].includes(effectiveRole()),
     createQuiz: () => ['admin', 'teacher'].includes(effectiveRole()),
+    manageTimetable: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateCommunity: () => ['admin', 'teacher'].includes(effectiveRole()),
     manageSettings: () => effectiveRole() === 'admin',
     manageMembers: () => effectiveRole() === 'admin', // owner maps to admin in effectiveRole
@@ -408,10 +418,30 @@
     set('btn-ct-cancel', t('cancel'));
     set('btn-ct-submit', t('create'));
 
+    set('timetable-modal-title', t('createTimetableTitle'));
+    set('lbl-tt-container', t('containerField'));
+    set('lbl-tt-title', t('timetableEntryTitleField'));
+    set('lbl-tt-day', t('dayField'));
+    set('lbl-tt-start', t('startTimeField'));
+    set('lbl-tt-end', t('endTimeField'));
+    set('lbl-tt-room', t('roomField'));
+    set('lbl-tt-teacher', t('teacherNameField'));
+    set('btn-tt-cancel', t('cancel'));
+    set('btn-tt-submit', t('create'));
+    const ttDay = document.getElementById('new-tt-day');
+    if (ttDay) {
+      const curDay = ttDay.value;
+      ttDay.innerHTML = [1, 2, 3, 4, 5, 6, 0]
+        .map((d) => `<option value="${d}">${esc(dayName(d))}</option>`).join('');
+      if (curDay !== '') ttDay.value = curDay;
+    }
+
     const allCourses = getActiveCoursesList();
     const courseOpts = allCourses.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('');
     const aCont = document.getElementById('new-assign-container');
     if (aCont) aCont.innerHTML = courseOpts;
+    const ttCont = document.getElementById('new-tt-container');
+    if (ttCont) ttCont.innerHTML = `<option value="">${esc(t('optionalNone'))}</option>` + courseOpts;
     const fCont = document.getElementById('new-fee-container');
     if (fCont) fCont.innerHTML = `<option value="">${esc(t('optionalNone'))}</option>` + courseOpts;
     const fCur = document.getElementById('new-fee-currency');
@@ -565,6 +595,7 @@
       { id: 'attendance', label: t('attendance'), show: mods.attendance },
       { id: 'fees', label: t('fees'), show: mods.fees && can.viewFees() },
       { id: 'certificates', label: t('certificates'), show: mods.certificates },
+      { id: 'timetable', label: t('timetable'), show: mods.timetable !== false },
       { id: 'reports', label: t('reports'), show: true },
       { id: 'settings', label: t('settings'), show: can.manageSettings() },
     ];
@@ -2322,6 +2353,98 @@
     `;
   }
 
+  /* ---------------- TIMETABLE ---------------- */
+  function dayName(day) {
+    return t(['daySunday', 'dayMonday', 'dayTuesday', 'dayWednesday', 'dayThursday', 'dayFriday', 'daySaturday'][day] || 'dayMonday');
+  }
+
+  function clearTimetable() {
+    live.timetable = null;
+    live.timetableLoading = false;
+    live.timetableError = false;
+    live.timetableOrgId = null;
+  }
+
+  function ensureTimetable(force = false) {
+    if (!isLiveAuthed() || !activeOrg()) return;
+    if (live.timetableLoading) return;
+    if (live.timetable && live.timetableOrgId === activeOrg().id && !force) return;
+    const orgId = activeOrg().id;
+    live.timetableLoading = true;
+    DB.listTimetableEntries(orgId)
+      .then((rows) => {
+        if (!activeOrg() || activeOrg().id !== orgId) return;
+        live.timetable = rows || [];
+        live.timetableOrgId = orgId;
+        live.timetableError = false;
+      })
+      .catch(() => { live.timetableError = true; live.timetableOrgId = orgId; })
+      .finally(() => {
+        live.timetableLoading = false;
+        if (state.view === 'timetable') renderMain();
+      });
+  }
+
+  function renderTimetable() {
+    const liveMode = isLiveAuthed() && activeOrg();
+    if (liveMode) ensureTimetable();
+    const tz = liveMode ? (activeOrg().timezone || DB.detectTimezone()) : DB.detectTimezone();
+    const today = DB.weekdayInTimezone(tz);
+    const courseTitle = {};
+    getActiveCoursesList().forEach((c) => { courseTitle[c.id] = c.title; });
+    const raw = liveMode ? (live.timetable || []) : (ms().data.timetable || []);
+    const entries = raw.map((e) => liveMode ? {
+      id: e.id,
+      course: courseTitle[e.container_id] || '',
+      title: e.title || '',
+      day: Number(e.day_of_week),
+      start: String(e.start_time || '').slice(0, 5),
+      end: String(e.end_time || '').slice(0, 5),
+      room: e.room || '',
+      teacher: e.teacher_name || '',
+    } : {
+      id: e.id,
+      course: courseTitle[e.containerId] || '',
+      title: e.title || '',
+      day: Number(e.dayOfWeek),
+      start: e.startTime || '',
+      end: e.endTime || '',
+      room: e.room || '',
+      teacher: e.teacherName || '',
+    }).sort((a, b) => (a.day - b.day) || a.start.localeCompare(b.start));
+    const staff = can.manageTimetable();
+    const dayCard = (day) => {
+      const rows = entries.filter((e) => e.day === day);
+      const isToday = day === today;
+      return `<div class="card card-pad stack" style="gap:8px;${isToday ? 'border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)' : ''}" data-timetable-day="${day}" ${isToday ? 'data-timetable-today="true"' : ''}>
+        <div class="row-between"><strong>${esc(dayName(day))}</strong>${isToday ? `<span class="tag tag-teal">${esc(t('todayTag'))}</span>` : ''}</div>
+        ${rows.length ? rows.map((e) => `<div style="border-top:1px solid var(--border);padding-top:8px">
+          <div class="mono small"><bdi dir="ltr">${esc(DB.formatTimeOfDay(e.start, state.lang))} – ${esc(DB.formatTimeOfDay(e.end, state.lang))}</bdi></div>
+          <div style="font-weight:600;font-size:13.5px">${esc(e.title || e.course || t('timetable'))}</div>
+          ${e.title && e.course ? `<div class="small muted">${esc(e.course)}</div>` : ''}
+          ${e.teacher ? `<div class="small muted">${esc(e.teacher)}</div>` : ''}
+          ${e.room ? `<div class="small muted">${esc(e.room)}</div>` : ''}
+          ${staff ? `<button type="button" class="btn btn-danger btn-sm" style="margin-top:6px" data-delete-timetable="${esc(e.id)}">${esc(t('deleteTimetableEntry'))}</button>` : ''}
+        </div>`).join('') : `<div class="small muted">${esc(t('noTimetableDay'))}</div>`}
+      </div>`;
+    };
+    return `<section class="stack">
+      <div class="row-between" style="flex-wrap:wrap;gap:10px">
+        <div>
+          <h1 class="page-title">${esc(t('timetableTitle'))} ${liveMode ? `<span class="tag tag-success">${esc(t('liveSliceBadge'))}</span>` : ''}</h1>
+          <p class="page-subtitle">${esc(t('timetableDesc'))} (<span class="mono"><bdi dir="ltr">${esc(tz)}</bdi></span>).</p>
+        </div>
+        ${staff ? `<button type="button" class="btn btn-primary" data-open-modal="timetable-modal">${esc(t('addTimetableEntry'))}</button>` : ''}
+      </div>
+      ${liveMode && live.timetableError ? `<div class="mock-banner">${esc(t('timetableLoadError'))}</div>` : ''}
+      ${liveMode && live.timetableLoading && !live.timetable ? `<div class="card card-pad muted" role="status">${esc(t('loadingTimetable'))}</div>` : `
+      ${!entries.length ? `<div class="card card-pad muted">${esc(t('noTimetableEntries'))}</div>` : ''}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:start">
+        ${[1, 2, 3, 4, 5, 6, 0].map(dayCard).join('')}
+      </div>`}
+    </section>`;
+  }
+
   /* ---------------- REPORTS ---------------- */
   function ensureReportQuizAttempts() {
     const org = activeOrg();
@@ -2468,6 +2591,7 @@
       { key: 'certificates', title: t('modCertificates'), desc: t('modCertificatesDesc') },
       { key: 'gamification', title: t('modGamification'), desc: t('modGamificationDesc') },
       { key: 'aiTutor', title: t('modAiTutor'), desc: t('modAiTutorDesc') },
+      { key: 'timetable', title: t('modTimetable'), desc: t('modTimetableDesc') },
       { key: 'payments_mor', title: t('modRegionalPaymentsMoR'), desc: t('modRegionalPaymentsMoRDesc') },
       { key: 'regional_jazzcash', title: t('modRegionalJazzCash'), desc: t('modRegionalJazzCashDesc') },
       { key: 'regional_easypaisa', title: t('modRegionalEasyPaisa'), desc: t('modRegionalEasyPaisaDesc') },
@@ -2528,6 +2652,7 @@
       case 'attendance': main.innerHTML = renderAttendance(); break;
       case 'fees': main.innerHTML = renderFees(); break;
       case 'certificates': main.innerHTML = renderCertificates(); break;
+      case 'timetable': main.innerHTML = renderTimetable(); break;
       case 'reports': main.innerHTML = renderReports(); break;
       case 'settings': main.innerHTML = renderSettings(); break;
       default: main.innerHTML = renderOverview(); break;
@@ -2606,7 +2731,7 @@
         live.orgs = [];
         live.activeOrgId = null;
         live.members = [];
-        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement();
+        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
         return;
       }
       const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
@@ -2694,6 +2819,7 @@
     actions.push({ label: t('overview'), sub: 'View', run: () => { state.view = 'overview'; render(); } });
     actions.push({ label: tr.assignments, sub: 'View', run: () => { state.view = 'assignments'; render(); } });
     if (mods.certificates) actions.push({ label: t('certificates'), sub: 'View', run: () => { state.view = 'certificates'; render(); } });
+    if (mods.timetable !== false) actions.push({ label: t('timetable'), sub: 'View', run: () => { state.view = 'timetable'; render(); } });
     actions.push({ label: t('reports'), sub: 'View', run: () => { state.view = 'reports'; render(); } });
     if (mods.fees && can.viewFees()) actions.push({ label: t('fees'), sub: 'View', run: () => { state.view = 'fees'; render(); } });
     if (!isLiveAuthed()) {
@@ -2743,7 +2869,7 @@
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
-      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement();
+      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
       live.attendanceDateTouched = false;
       live.attendanceContainerId = null;
       closeSidebar();
@@ -2758,7 +2884,7 @@
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
-    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement();
+    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
@@ -2791,6 +2917,7 @@
       if (target === 'lesson-modal' && !can.addLesson()) return;
       if (target === 'announcement-modal' && !can.createAnnouncement()) return;
       if (target === 'quiz-modal' && !can.createQuiz()) return;
+      if (target === 'timetable-modal' && !can.manageTimetable()) return;
       if (target === 'quiz-modal') initQuizBuilder();
       if (target === 'auth-modal') { live.authError = ''; live.authNotice = ''; renderAuthModal(); }
       syncModalLabels();
@@ -2993,6 +3120,29 @@
           if (!item || !(can.manageSettings() || item.author === myName)) return;
           ms().data.announcements = list.filter((a) => a.id !== annId);
           showToast(t('announcementDeleted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const delTtBtn = e.target.closest('[data-delete-timetable]');
+    if (delTtBtn) {
+      if (!can.manageTimetable()) return;
+      if (!window.confirm(t('confirmDeleteTimetable'))) return;
+      const entryId = delTtBtn.dataset.deleteTimetable;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteTimetableEntry(entryId);
+          live.timetable = (live.timetable || []).filter((x) => x.id !== entryId);
+          showToast(t('timetableDeleted'));
+          renderMain();
+          ensureTimetable(true);
+        } else {
+          ms().data.timetable = (ms().data.timetable || []).filter((x) => x.id !== entryId);
+          showToast(t('timetableDeleted'));
           renderMain(); saveState();
         }
       } catch (err) {
@@ -4154,6 +4304,51 @@
         );
       } catch (err) {
         showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.id === 'timetable-form') {
+      if (!can.manageTimetable()) return;
+      const ttContainer = document.getElementById('new-tt-container').value || null;
+      const ttTitle = document.getElementById('new-tt-title').value.trim();
+      const ttDay = Number(document.getElementById('new-tt-day').value);
+      const ttStart = document.getElementById('new-tt-start').value;
+      const ttEnd = document.getElementById('new-tt-end').value;
+      const ttRoom = document.getElementById('new-tt-room').value.trim();
+      const ttTeacher = document.getElementById('new-tt-teacher').value.trim();
+      if (!Number.isInteger(ttDay) || ttDay < 0 || ttDay > 6 || !ttStart || !ttEnd || ttEnd <= ttStart) {
+        showToast(t('invalidTimetable'));
+        return;
+      }
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          const created = await DB.createTimetableEntry({
+            orgId: activeOrg().id, containerId: ttContainer, title: ttTitle,
+            dayOfWeek: ttDay, startTime: ttStart, endTime: ttEnd,
+            room: ttRoom, teacherName: ttTeacher,
+          });
+          if (!live.timetable) live.timetable = [];
+          if (!live.timetable.find((x) => x.id === created.id)) live.timetable.push(created);
+          e.target.reset();
+          document.getElementById('timetable-modal').classList.remove('open');
+          showToast(t('timetableAdded'));
+          renderMain();
+          ensureTimetable(true);
+        } else {
+          ms().data.timetable = ms().data.timetable || [];
+          ms().data.timetable.push({
+            id: `tt-${Date.now()}`, containerId: ttContainer, title: ttTitle,
+            dayOfWeek: ttDay, startTime: ttStart, endTime: ttEnd,
+            room: ttRoom, teacherName: ttTeacher,
+          });
+          e.target.reset();
+          document.getElementById('timetable-modal').classList.remove('open');
+          showToast(t('timetableAdded'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(String(err.message || '').startsWith('INVALID_TIMETABLE') ? t('invalidTimetable') : err.message);
       }
       return;
     }

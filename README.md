@@ -27,7 +27,9 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
 
 11. **Checkpoint Quizzes (`quizzes`, `quiz_questions`, `quiz_attempts`):** Focus Player Quiz tab — staff (owner/admin/teacher) create a quiz per lesson via `#quiz-modal` (title, pass mark %, MCQ questions with 2–4 options) through the atomic `create_quiz` RPC. **Correct answers never reach students:** `quiz_questions` (incl. `correct_option`) is staff-only under RLS; students fetch questions via `get_quiz_for_attempt` (answers stripped server-side) and submit via `submit_quiz_attempt`, which grades server-side and records score/pass — direct INSERT into `quiz_attempts` is not granted, so scores cannot be forged. Students see their own attempts; staff see all results per quiz. Own attempts are included in `export_my_data()`. Mock mode simulates locally with seeded quizzes. **Live DB note:** run [`supabase/quizzes.sql`](./supabase/quizzes.sql) once in the Supabase SQL Editor (idempotent) before live quizzes work on an existing project; fresh installs get it from `schema.sql`.
 
-12. **Reports:** Per-student progress table (lessons completed %, assignments submitted/graded + average score, quiz attempts best/avg, attendance %, fees paid/pending counts) computed from the already-loaded live workspace slice plus org quiz attempts (`listOrgQuizAttempts`; RLS means students only receive their own). Admin/teacher see all students; students see only their own row. Printable (print CSS hides sidebar/topbar/buttons) and CSV export download. Mock mode computes from seed data (lessons % only for the demo student, others show —). No new SQL.
+12. **Weekly Timetable (`timetable_entries`):** Staff (owner/admin/teacher) add weekly recurring entries via `#timetable-modal` (container/course, optional subject title, day of week, start/end, room/location, teacher name) and delete them; every org member sees the Mon–Sun grid with **today highlighted** (computed in the organization timezone). Times are **wall-clock in the organization timezone** (stored as Postgres `time`, no offset), so entries keep their local time across DST; `end_time > start_time` and the same-org container guard are enforced in Postgres, RLS is member-read / staff-write. Toggleable module (`timetable`, default on for school/university/academy/corporate). Mock mode seeds a schedule per workspace mode. **Live DB note:** run [`supabase/timetable.sql`](./supabase/timetable.sql) once in the Supabase SQL Editor (idempotent) before the live timetable works on an existing project; fresh installs get it from `schema.sql`.
+
+13. **Reports:** Per-student progress table (lessons completed %, assignments submitted/graded + average score, quiz attempts best/avg, attendance %, fees paid/pending counts) computed from the already-loaded live workspace slice plus org quiz attempts (`listOrgQuizAttempts`; RLS means students only receive their own). Admin/teacher see all students; students see only their own row. Printable (print CSS hides sidebar/topbar/buttons) and CSV export download. Mock mode computes from seed data (lessons % only for the demo student, others show —). No new SQL.
 
 ### Verification Evidence (Separated Honestly by Environment)
 - **Live Supabase — `anon` security & RPC (re-verified in Phase 2B, Confirm email ON):**
@@ -69,11 +71,13 @@ prism-lms/
 │   ├── qrcode.js                 # Local MIT qrcode-generator@1.4.4
 │   └── supabase.js               # Local @supabase/supabase-js@2.49.1 UMD
 ├── supabase/
-│   ├── schema.sql                # 25 tables, triggers, RPCs, grants, strict RLS policies
+│   ├── schema.sql                # 26 tables, triggers, RPCs, grants, strict RLS policies
 │   ├── fee_receipt_rpc.sql       # Idempotent manual fee receipt RPC migration (run once live)
 │   ├── lesson_notes.sql          # Idempotent private lesson notes migration (run once live)
 │   ├── lesson_qa.sql             # Idempotent lesson Q&A migration (run once live)
 │   ├── community_social.sql      # Idempotent community likes/replies/XP migration (run once live)
+│   ├── quizzes.sql               # Idempotent checkpoint quizzes migration (run once live)
+│   ├── timetable.sql             # Idempotent weekly timetable migration (run once live)
 │   ├── member_management.sql     # Idempotent member management RPCs + guard trigger (run once live)
 │   ├── grant_fix.sql             # Idempotent least-privilege grant patch
 │   ├── rls_test_local.sql        # Local Postgres 16 cross-tenant & RBAC test

@@ -385,6 +385,26 @@ create table if not exists public.quiz_attempts (
   created_at timestamptz not null default timezone('utc', now())
 );
 
+-- 2.21 Weekly Timetable (staff schedule; members read; see 9.26)
+-- start_time/end_time are WALL-CLOCK times in the organization's timezone
+-- (stored as `time`, no offset) so weekly entries keep local time across
+-- DST. day_of_week: 0 = Sunday … 6 = Saturday (JS convention).
+create table if not exists public.timetable_entries (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid references public.containers(id) on delete cascade,
+  author_id uuid not null references auth.users(id) on delete cascade,
+  title text not null default '' check (char_length(trim(title)) <= 180),
+  day_of_week integer not null check (day_of_week between 0 and 6),
+  start_time time not null,
+  end_time time not null,
+  room text not null default '' check (char_length(trim(room)) <= 120),
+  teacher_name text not null default '' check (char_length(trim(teacher_name)) <= 120),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now()),
+  check (end_time > start_time)
+);
+
 -- 2.23 Privacy / GDPR Requests (Export & Delete-my-data tracking)
 create table if not exists public.privacy_requests (
   id uuid primary key default gen_random_uuid(),
@@ -445,6 +465,11 @@ create index if not exists idx_quiz_attempts_org_quiz
 create index if not exists idx_quiz_attempts_user
   on public.quiz_attempts (user_id, created_at desc);
 
+create index if not exists idx_timetable_org_day
+  on public.timetable_entries (organization_id, day_of_week, start_time);
+create index if not exists idx_timetable_container
+  on public.timetable_entries (container_id);
+
 create index if not exists idx_privacy_user on public.privacy_requests (user_id, requested_at desc);
 
 -- -----------------------------------------------------------------------------
@@ -460,7 +485,7 @@ begin
     'attendance_records', 'assignments', 'submissions', 'fee_records',
     'certificates', 'community_posts', 'announcements', 'lesson_notes',
     'lesson_questions', 'lesson_answers', 'community_post_replies',
-    'quizzes', 'quiz_questions', 'privacy_requests'
+    'quizzes', 'quiz_questions', 'timetable_entries', 'privacy_requests'
   ] loop
     execute format('drop trigger if exists trg_%I_updated_at on public.%I', tbl, tbl);
     execute format(
@@ -747,6 +772,32 @@ end; $$;
 drop trigger if exists trg_quiz_attempts_same_org on public.quiz_attempts;
 create trigger trg_quiz_attempts_same_org before insert or update on public.quiz_attempts
   for each row execute function public.guard_same_org_quiz_attempt();
+
+-- Timetable guard: container must belong to the row's organization;
+-- identity fields immutable.
+create or replace function public.guard_same_org_timetable()
+returns trigger language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' and (
+    new.organization_id is distinct from old.organization_id
+    or new.container_id is distinct from old.container_id
+    or new.author_id is distinct from old.author_id
+  ) then
+    raise exception 'timetable_entries identity fields are immutable';
+  end if;
+  if new.container_id is not null and not exists (
+    select 1 from public.containers c
+    where c.id = new.container_id
+      and c.organization_id = new.organization_id
+  ) then
+    raise exception 'container/organization mismatch on timetable_entries';
+  end if;
+  return new;
+end; $$;
+
+drop trigger if exists trg_timetable_entries_same_org on public.timetable_entries;
+create trigger trg_timetable_entries_same_org before insert or update on public.timetable_entries
+  for each row execute function public.guard_same_org_timetable();
 
 -- -----------------------------------------------------------------------------
 -- 6. SECURITY DEFINER Authorization Helpers (prevent RLS recursion)
@@ -1036,7 +1087,8 @@ begin
     'community_posts', coalesce((select jsonb_agg(to_jsonb(cp)) from public.community_posts cp where cp.author_id = auth.uid()), '[]'::jsonb),
     'community_post_likes', coalesce((select jsonb_agg(to_jsonb(cl)) from public.community_post_likes cl where cl.user_id = auth.uid()), '[]'::jsonb),
     'community_post_replies', coalesce((select jsonb_agg(to_jsonb(cr)) from public.community_post_replies cr where cr.author_id = auth.uid()), '[]'::jsonb),
-    'quiz_attempts', coalesce((select jsonb_agg(to_jsonb(qa)) from public.quiz_attempts qa where qa.user_id = auth.uid()), '[]'::jsonb)
+    'quiz_attempts', coalesce((select jsonb_agg(to_jsonb(qa)) from public.quiz_attempts qa where qa.user_id = auth.uid()), '[]'::jsonb),
+    'timetable_entries', coalesce((select jsonb_agg(to_jsonb(te)) from public.timetable_entries te where te.author_id = auth.uid()), '[]'::jsonb)
   );
 end;
 $$;
@@ -1876,6 +1928,7 @@ grant select, insert, delete on public.community_post_replies to authenticated;
 grant select, insert, update, delete on public.quizzes to authenticated;
 grant select, insert, update, delete on public.quiz_questions to authenticated;
 grant select, delete on public.quiz_attempts to authenticated;
+grant select, insert, update, delete on public.timetable_entries to authenticated;
 grant select, insert on public.privacy_requests to authenticated;
 
 revoke all on function public.verify_certificate(text) from public;
@@ -1923,6 +1976,7 @@ alter table public.community_post_replies enable row level security;
 alter table public.quizzes enable row level security;
 alter table public.quiz_questions enable row level security;
 alter table public.quiz_attempts enable row level security;
+alter table public.timetable_entries enable row level security;
 alter table public.privacy_requests enable row level security;
 
 -- 9.1 profiles
@@ -2294,6 +2348,24 @@ create policy quiz_attempts_select on public.quiz_attempts
 
 drop policy if exists quiz_attempts_delete_staff on public.quiz_attempts;
 create policy quiz_attempts_delete_staff on public.quiz_attempts
+  for delete using (public.is_org_staff(organization_id));
+
+-- 9.26 timetable_entries (org members read; staff write)
+drop policy if exists timetable_select on public.timetable_entries;
+create policy timetable_select on public.timetable_entries
+  for select using (public.is_org_member(organization_id));
+
+drop policy if exists timetable_insert_staff on public.timetable_entries;
+create policy timetable_insert_staff on public.timetable_entries
+  for insert with check (author_id = auth.uid() and public.is_org_staff(organization_id));
+
+drop policy if exists timetable_update_staff on public.timetable_entries;
+create policy timetable_update_staff on public.timetable_entries
+  for update using (public.is_org_staff(organization_id))
+  with check (public.is_org_staff(organization_id));
+
+drop policy if exists timetable_delete_staff on public.timetable_entries;
+create policy timetable_delete_staff on public.timetable_entries
   for delete using (public.is_org_staff(organization_id));
 
 -- 9.25 privacy_requests (user sees & creates own only)
