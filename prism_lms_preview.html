@@ -1233,7 +1233,7 @@ tr:last-child td { border-bottom: none; }
           </div>
           <div style="min-width:0">
             <div class="brand-name">Prism</div>
-            <div id="brand-org" class="brand-sub">Crescent Public School</div>
+            <div id="brand-org" class="brand-sub">Loading…</div>
           </div>
         </div>
         <button id="sidebar-close-btn" class="mobile-close-btn" type="button" aria-label="Close menu">✕</button>
@@ -1257,10 +1257,10 @@ tr:last-child td { border-bottom: none; }
       <nav id="sidebar-nav" class="nav-scroll"></nav>
 
       <div class="sidebar-footer">
-        <div id="profile-avatar" class="avatar teal">ST</div>
+        <div id="profile-avatar" class="avatar teal">…</div>
         <div class="profile-meta">
-          <div id="profile-name" class="profile-name">Sana Tariq</div>
-          <div id="profile-role" class="profile-role">Workspace Owner</div>
+          <div id="profile-name" class="profile-name">Loading…</div>
+          <div id="profile-role" class="profile-role">…</div>
         </div>
         <button id="btn-auth-footer" class="icon-btn" type="button" style="display:none;padding:0 7px;height:30px;font-size:11.5px"></button>
       </div>
@@ -1331,8 +1331,8 @@ tr:last-child td { border-bottom: none; }
           </div>
         </div>
         <div>
-          <label class="field-label" id="lbl-c-price" for="new-course-price">Price (Minor Units)</label>
-          <input id="new-course-price" class="input mono" type="number" min="0" value="0" />
+          <label class="field-label" id="lbl-c-price" for="new-course-price">Price (e.g. 4900)</label>
+          <input id="new-course-price" class="input mono" type="number" min="0" step="0.01" value="0" />
         </div>
         <div>
           <label class="field-label" id="lbl-c-desc" for="new-course-desc">Short Description</label>
@@ -1450,16 +1450,16 @@ tr:last-child td { border-bottom: none; }
         <div class="form-grid">
           <div>
             <label class="field-label" id="lbl-o-country" for="new-org-country">Country (ISO-2)</label>
-            <input id="new-org-country" class="input mono" maxlength="2" value="US" required />
+            <input id="new-org-country" class="input mono" maxlength="2" value="PK" required />
           </div>
           <div>
             <label class="field-label" id="lbl-o-currency" for="new-org-currency">Currency (ISO-3)</label>
-            <input id="new-org-currency" class="input mono" maxlength="3" value="USD" required />
+            <input id="new-org-currency" class="input mono" maxlength="3" value="PKR" required />
           </div>
         </div>
         <div>
           <label class="field-label" id="lbl-o-tz" for="new-org-tz">Timezone (IANA)</label>
-          <input id="new-org-tz" class="input mono" value="UTC" required />
+          <input id="new-org-tz" class="input mono" value="Asia/Karachi" required />
         </div>
         <div class="row" style="justify-content:flex-end;margin-top:6px">
           <button type="button" class="btn btn-secondary" id="btn-o-cancel" data-close-modal="org-modal">Cancel</button>
@@ -1560,12 +1560,12 @@ tr:last-child td { border-bottom: none; }
         </div>
         <div class="form-grid">
           <div>
-            <label class="field-label" id="lbl-f-amount" for="new-fee-amount">Amount (Minor Units)</label>
-            <input id="new-fee-amount" class="input mono" type="number" min="0" required />
+            <label class="field-label" id="lbl-f-amount" for="new-fee-amount">Amount (e.g. 4900)</label>
+            <input id="new-fee-amount" class="input mono" type="number" min="0" step="0.01" required />
           </div>
           <div>
             <label class="field-label" id="lbl-f-currency" for="new-fee-currency">Currency (ISO-3)</label>
-            <input id="new-fee-currency" class="input mono" maxlength="3" required />
+            <input id="new-fee-currency" class="input mono" maxlength="3" value="PKR" required />
           </div>
         </div>
         <div class="form-grid">
@@ -4023,9 +4023,28 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     return 2;
   }
 
-  /** Format integer minor units (e.g. 4900 + 'USD' => '$49.00', 1250000 + 'PKR' => 'PKR 12,500') */
-  function formatMoney(amountMinor, currency = 'USD', locale = 'en') {
-    const iso = String(currency || 'USD').toUpperCase();
+  function normalizeCurrency(currency) {
+    const iso = String(currency || '').trim().toUpperCase().slice(0, 3);
+    return /^[A-Z]{3}$/.test(iso) ? iso : 'PKR';
+  }
+
+  /** Convert a user-entered major-unit amount (e.g. 4900 PKR, 49.50 USD) to integer minor units. */
+  function majorToMinor(amountMajor, currency = 'PKR') {
+    const iso = normalizeCurrency(currency);
+    const major = Number(amountMajor);
+    if (!Number.isFinite(major)) return 0;
+    return Math.max(0, Math.round(major * Math.pow(10, minorUnitDigits(iso))));
+  }
+
+  function minorToMajor(amountMinor, currency = 'PKR') {
+    const iso = normalizeCurrency(currency);
+    const minor = Number(amountMinor);
+    return Number.isFinite(minor) ? minor / Math.pow(10, minorUnitDigits(iso)) : 0;
+  }
+
+  /** Format integer minor units (e.g. 490000 + 'PKR' => 'PKR 4,900', 4900 + 'USD' => '$49.00') */
+  function formatMoney(amountMinor, currency = 'PKR', locale = 'en') {
+    const iso = normalizeCurrency(currency);
     const digits = minorUnitDigits(iso);
     const intMinor = Number.isFinite(Number(amountMinor)) ? Math.round(Number(amountMinor)) : 0;
     const major = intMinor / Math.pow(10, digits);
@@ -4054,6 +4073,41 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     } catch (_) {
       return String(isoUtc);
     }
+  }
+
+  /** Calendar date (YYYY-MM-DD) for an instant in an IANA timezone — never the UTC date by accident. */
+  function dateInTimezone(timezone, date = new Date()) {
+    const tz = timezone || detectTimezone();
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+      }).formatToParts(date);
+      const get = (type) => (parts.find((p) => p.type === type) || {}).value || '';
+      return `${get('year')}-${get('month')}-${get('day')}`;
+    } catch (_) {
+      return dateInTimezone('UTC', date);
+    }
+  }
+
+  /** UTC ISO instant for a wall-clock date+time in an IANA timezone (e.g. assignment due end-of-day). */
+  function zonedDateTimeToUtcIso(dateStr, timeStr, timezone) {
+    const tz = timezone || detectTimezone();
+    const [y, mo, d] = String(dateStr).split('-').map(Number);
+    const [h, mi, s] = String(timeStr || '23:59:59').split(':').map(Number);
+    if (![y, mo, d].every(Number.isFinite)) return null;
+    let utc = Date.UTC(y, mo - 1, d, h || 0, mi || 0, s || 0);
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+        }).formatToParts(new Date(utc));
+        const get = (type) => Number((parts.find((p) => p.type === type) || {}).value || 0);
+        const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+        utc += Date.UTC(y, mo - 1, d, h || 0, mi || 0, s || 0) - asUtc;
+      }
+    } catch (_) { /* fall back to the naive UTC instant */ }
+    return new Date(utc).toISOString();
   }
 
   /** Detect user browser IANA timezone safely */
@@ -4265,8 +4319,8 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     const { data, error } = await client.rpc('create_organization_with_owner', {
       p_name: name,
       p_mode: mode,
-      p_country: String(country || 'US').toUpperCase(),
-      p_currency: String(currency || 'USD').toUpperCase(),
+      p_country: String(country || 'PK').toUpperCase(),
+      p_currency: normalizeCurrency(currency),
       p_timezone: timezone || detectTimezone(),
       p_default_locale: defaultLocale || 'en',
       p_enabled_modules: enabledModules || {},
@@ -4375,7 +4429,7 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
         instructor_id: session ? session.user.id : null,
         published: true,
         price_minor: Number.isFinite(Number(payload.priceMinor)) ? Math.round(Number(payload.priceMinor)) : 0,
-        currency: String(payload.currency || 'USD').toUpperCase(),
+        currency: normalizeCurrency(payload.currency),
       })
       .select()
       .single();
@@ -4540,7 +4594,7 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
   async function createFeeRecord(orgId, { userId, containerId = null, itemLabel, amountMinor, currency, method = 'manual', dueAt = null }) {
     if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
     const minor = Math.max(0, Math.round(Number(amountMinor) || 0));
-    const iso = String(currency || 'USD').trim().toUpperCase().slice(0, 3);
+    const iso = normalizeCurrency(currency);
     const { data, error } = await client
       .from('fee_records')
       .insert({
@@ -4620,9 +4674,9 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     return `https://nizamimughees313-dev.github.io/prism-lms/?verify=${id}`;
   }
 
-  async function issueCertificate(orgId, { userId, containerId = null, holderName, courseTitle, instructorName = '', verifyId = null }) {
+  async function issueCertificate(orgId, { userId, containerId = null, holderName, courseTitle, instructorName = '', verifyId = null, timezone = null }) {
     if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
-    const vid = verifyId || `PRM-${new Date().getUTCFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
+    const vid = verifyId || `PRM-${dateInTimezone(timezone || detectTimezone()).slice(0, 4)}-${Math.floor(100000 + Math.random() * 899999)}`;
     const { data, error } = await client
       .from('certificates')
       .insert({
@@ -4671,6 +4725,11 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     clearRuntimeConfig,
     mock,
     formatMoney,
+    majorToMinor,
+    minorToMajor,
+    normalizeCurrency,
+    dateInTimezone,
+    zonedDateTimeToUtcIso,
     formatUtcInTz,
     detectTimezone,
     normalizeVideoEmbedUrl,
@@ -5102,11 +5161,13 @@ window.PRISM_I18N = {
     todayStatus: "Today's Status",
     feesTitle: 'Fees & Payments',
     feesSub: 'Mock payment status preview supporting JazzCash, EasyPaisa, Raast, Bank Transfer, and Card/Stripe (no live gateway).',
+    liveFeesSub: 'Live fee ledger with manual payment verification (JazzCash, EasyPaisa, Raast, Bank Transfer). No payment gateway is connected yet.',
+    liveStudentFeesSub: 'Your personal fee records (read-only). Payments are verified manually by your organization.',
     studentFeesSub: 'Your personal invoices (read-only preview — payment gateway not connected).',
     collected: 'Collected',
     pendingTotal: 'Pending',
     totalRecords: 'Total Records',
-    verifiedReceipts: 'Manually verified (demo)',
+    verifiedReceipts: 'Manually verified',
     awaitingConfirm: 'Awaiting confirmation',
     itemCol: 'Item',
     methodCol: 'Method',
@@ -5117,7 +5178,8 @@ window.PRISM_I18N = {
     markPending: 'Mark Pending',
     readOnly: 'Read-only',
     certTitle: 'Verifiable Certificates',
-    certSub: 'Scannable ISO QR code encoding a sample verification URL (no live verification server connected yet).',
+    certSub: 'Scannable QR code encoding a sample verification URL (demo data — sign in for live certificates).',
+    liveCertSub: 'Scannable QR code linking to the live public verification page for each certificate.',
     issueCert: '+ Issue Sample Certificate',
     prismVerified: 'PRISM VERIFIED · SAMPLE',
     awardedTo: 'Awarded to',
@@ -5151,9 +5213,9 @@ window.PRISM_I18N = {
     modAttendance: 'Attendance Tracking',
     modAttendanceDesc: 'Daily Present / Late / Absent register with percentages.',
     modFees: 'Fees, Invoices & Local Payments',
-    modFeesDesc: 'Demo ledger for JazzCash, EasyPaisa, Raast, Bank & Stripe.',
-    modCertificates: 'QR Certificates (Sample URL)',
-    modCertificatesDesc: 'Real scannable QR codes pointing to sample verification IDs.',
+    modFeesDesc: 'Fee ledger with manual verification for JazzCash, EasyPaisa, Raast, Bank & Card.',
+    modCertificates: 'QR Certificates',
+    modCertificatesDesc: 'Scannable QR codes linking to the live public verification page (sample IDs in demo mode).',
     modGamification: 'Streaks, XP & Leaderboard',
     modGamificationDesc: 'Keep learners engaged without cluttering formal portals.',
     modAiTutor: 'In-Lesson AI Tutor (Preview)',
@@ -5193,23 +5255,24 @@ window.PRISM_I18N = {
     addModule: 'Add Module',
     moduleField: 'Module',
     videoEmbedField: 'Video Embed URL (YouTube / Vimeo)',
-    videoEmbedHint: 'Embed URL only — no file upload in Phase 2A.',
-    priceMinorField: 'Price (Integer Minor Units, e.g. 4900 = 49.00)',
+    videoEmbedHint: 'Embed URL only — video file upload is not available yet.',
+    priceField: 'Price (e.g. 4900)',
+    priceMinorField: 'Price (e.g. 4900)',
     noOrgsYet: 'No organization yet. Create your first organization or wait for an invite.',
-    mockSectionBanner: 'Preview / Mock data: this view is not wired to Postgres yet in Phase 2A (vertical slice covers Auth, Orgs, Containers, Modules, Lessons, Invites & Lesson Progress).',
+    mockSectionBanner: 'Preview / Mock data: notes and Q&A are not wired to Postgres yet and are stored only in this browser.',
     liveSliceBadge: 'Live Postgres',
     studentProgressTitle: 'Student Progress (Live)',
     noProgressYet: 'No lesson completions recorded yet.',
     modRegionalPaymentsMoR: 'Global Card Checkout (MoR — Paddle / Lemon Squeezy)',
-    modRegionalPaymentsMoRDesc: 'Reserved toggle for global merchant-of-record checkout (Phase 2B/3).',
+    modRegionalPaymentsMoRDesc: 'Reserved toggle for global merchant-of-record checkout (not active yet).',
     modRegionalJazzCash: 'Regional Module: JazzCash',
-    modRegionalJazzCashDesc: 'Optional regional payment adapter toggle (not active in Phase 2A).',
+    modRegionalJazzCashDesc: 'Optional regional payment adapter toggle (not active yet).',
     modRegionalEasyPaisa: 'Regional Module: EasyPaisa',
-    modRegionalEasyPaisaDesc: 'Optional regional payment adapter toggle (not active in Phase 2A).',
+    modRegionalEasyPaisaDesc: 'Optional regional payment adapter toggle (not active yet).',
     modRegionalRaast: 'Regional Module: Raast',
-    modRegionalRaastDesc: 'Optional regional instant bank adapter toggle (not active in Phase 2A).',
+    modRegionalRaastDesc: 'Optional regional instant bank adapter toggle (not active yet).',
     modRegionalWhatsApp: 'Regional Module: WhatsApp Alerts',
-    modRegionalWhatsAppDesc: 'Optional regional notification adapter toggle (not active in Phase 2A).',
+    modRegionalWhatsAppDesc: 'Optional regional notification adapter toggle (not active yet).',
     exportMyData: 'Export My Data (JSON)',
     requestDeleteData: 'Request Data Deletion',
     invalidEmbedErr: 'Use a valid https:// YouTube or Vimeo link.',
@@ -5223,7 +5286,7 @@ window.PRISM_I18N = {
     noSubmissionYet: 'No submission yet',
     deletePost: 'Delete',
     postDeleted: 'Post deleted',
-    likesMockNote: 'Likes, replies & XP leaderboard remain mock/preview in Phase 2B.',
+    likesMockNote: 'Likes, replies & XP leaderboard are preview-only and are not stored in Postgres yet.',
     discussion: 'Discussion',
     sessionDateField: 'Session Date',
     excused: 'Excused',
@@ -5232,7 +5295,8 @@ window.PRISM_I18N = {
     newFeeBtn: '+ New Fee',
     createFeeTitle: 'Create Fee Record',
     itemLabelField: 'Fee Item Label',
-    amountMinorField: 'Amount (Integer Minor Units, e.g. 4900 = 49.00)',
+    amountField: 'Amount (e.g. 4900)',
+    amountMinorField: 'Amount (e.g. 4900)',
     methodField: 'Payment Method',
     memberField: 'Student / Member',
     issueCertTitle: 'Issue Certificate',
@@ -5255,6 +5319,9 @@ window.PRISM_I18N = {
     phase2bPartialBanner: 'Live Postgres data: Assignments, Submissions, Attendance, Fees, Community Posts & Certificates.',
     submitted: 'Submitted',
     previewTag: 'Preview',
+    loadingWorkspace: 'Loading your workspace…',
+    noAssignmentsYet: 'No assignments yet. Create the first assignment.',
+    createdToast: 'Created',
     postHeadlinePlaceholder: 'Headline…',
     postDetailsPlaceholder: 'Details…',
   },
@@ -5349,11 +5416,13 @@ window.PRISM_I18N = {
     todayStatus: 'آج کی حیثیت',
     feesTitle: 'فیس اور ادائیگیاں',
     feesSub: 'ڈیمو فیس ریکارڈ (JazzCash، EasyPaisa، Raast، بینک اور کارڈ — لائیو پیمنٹ گیٹ وے منسلک نہیں)۔',
+    liveFeesSub: 'لائیو فیس ریکارڈ، ادائیگی کی دستی تصدیق کے ساتھ (JazzCash، EasyPaisa، Raast، بینک)۔ پیمنٹ گیٹ وے ابھی منسلک نہیں۔',
+    liveStudentFeesSub: 'آپ کے ذاتی فیس ریکارڈ (صرف دیکھنے کے لیے)۔ ادائیگی کی تصدیق آپ کی تنظیم دستی طور پر کرتی ہے۔',
     studentFeesSub: 'آپ کے ذاتی بل (صرف دیکھنے کے لیے — لائیو گیٹ وے منسلک نہیں)۔',
     collected: 'وصول شدہ',
     pendingTotal: 'باقی',
     totalRecords: 'کل ریکارڈز',
-    verifiedReceipts: 'دستی طور پر تصدیق شدہ (ڈیمو)',
+    verifiedReceipts: 'دستی طور پر تصدیق شدہ',
     awaitingConfirm: 'تصدیق کے منتظر',
     itemCol: 'تفصیل',
     methodCol: 'طریقہ',
@@ -5364,7 +5433,8 @@ window.PRISM_I18N = {
     markPending: 'باقی قرار دیں',
     readOnly: 'صرف پڑھیں',
     certTitle: 'تصدیق شدہ سرٹیفکیٹس',
-    certSub: 'اسکین کے قابل اصلی QR کوڈ جو نمونہ تصدیقی لنک کھولتا ہے (لائیو سرور ابھی منسلک نہیں)۔',
+    certSub: 'اسکین کے قابل QR کوڈ جو نمونہ تصدیقی لنک کھولتا ہے (ڈیمو ڈیٹا — لائیو سرٹیفکیٹ کے لیے لاگ ان کریں)۔',
+    liveCertSub: 'اسکین کے قابل QR کوڈ جو ہر سرٹیفکیٹ کے لائیو عوامی تصدیقی صفحے سے منسلک ہے۔',
     issueCert: '+ نمونہ سرٹیفکیٹ جاری کریں',
     prismVerified: 'PRISM نمونہ سرٹیفکیٹ',
     awardedTo: 'عطا کیا گیا',
@@ -5398,9 +5468,9 @@ window.PRISM_I18N = {
     modAttendance: 'حاضری ٹریکنگ',
     modAttendanceDesc: 'روزانہ حاضر / تاخیر / غیر حاضر کا ریکارڈ۔',
     modFees: 'فیس اور مقامی ادائیگیاں',
-    modFeesDesc: 'JazzCash، EasyPaisa، Raast، بینک اور کارڈ کا ڈیمو ریکارڈ۔',
-    modCertificates: 'QR سرٹیفکیٹس (نمونہ لنک)',
-    modCertificatesDesc: 'اصلی اسکین ایبل QR کوڈ نمونہ تصدیقی آئی ڈی کے ساتھ۔',
+    modFeesDesc: 'JazzCash، EasyPaisa، Raast، بینک اور کارڈ کے لیے دستی تصدیق والا فیس ریکارڈ۔',
+    modCertificates: 'QR سرٹیفکیٹس',
+    modCertificatesDesc: 'اسکین ایبل QR کوڈ لائیو عوامی تصدیقی صفحے کے لنک کے ساتھ (ڈیمو میں نمونہ آئی ڈی)۔',
     modGamification: 'تسلسل، XP اور لیڈر بورڈ',
     modGamificationDesc: 'سیکھنے والوں کا جوش برقرار رکھنے کے لیے۔',
     modAiTutor: 'AI ٹیوٹر (پیش نظارہ)',
@@ -5441,9 +5511,10 @@ window.PRISM_I18N = {
     moduleField: 'ماڈیول',
     videoEmbedField: 'ویڈیو ایمبیڈ URL (YouTube / Vimeo)',
     videoEmbedHint: 'صرف ایمبیڈ لنک — فیز 2A میں ویڈیو اپ لوڈ نہیں ہے۔',
-    priceMinorField: 'قیمت (چھوٹی اکائیوں میں عدد، مثلاً 4900 = 49.00)',
+    priceField: 'قیمت (مثلاً 4900)',
+    priceMinorField: 'قیمت (مثلاً 4900)',
     noOrgsYet: 'ابھی کوئی تنظیم نہیں۔ نئی تنظیم بنائیں یا دعوت کا انتظار کریں۔',
-    mockSectionBanner: 'پیش نظارہ / ڈیمو ڈیٹا: یہ صفحہ فیز 2A میں ابھی Postgres سے منسلک نہیں ہے (لائیو حصہ: Auth، تنظیمیں، کنٹینرز، ماڈیولز، اسباق، دعوت نامے اور پیشرفت)۔',
+    mockSectionBanner: 'پیش نظارہ / ڈیمو ڈیٹا: نوٹس اور سوال و جواب ابھی Postgres سے منسلک نہیں ہیں اور صرف اسی براؤزر میں محفوظ ہوتے ہیں۔',
     liveSliceBadge: 'لائیو Postgres',
     studentProgressTitle: 'طلبہ کی پیشرفت (لائیو)',
     noProgressYet: 'ابھی کوئی سبق مکمل نہیں ہوا۔',
@@ -5470,7 +5541,7 @@ window.PRISM_I18N = {
     noSubmissionYet: 'ابھی کوئی کام جمع نہیں ہوا',
     deletePost: 'حذف کریں',
     postDeleted: 'پوسٹ حذف کر دی گئی',
-    likesMockNote: 'لائکس، جوابات اور XP لیڈر بورڈ ابھی فیز 2B میں پیش نظارہ (موک) ہیں۔',
+    likesMockNote: 'لائکس، جوابات اور XP لیڈر بورڈ ابھی پیش نظارہ ہیں اور Postgres میں محفوظ نہیں ہوتے۔',
     discussion: 'گفتگو',
     sessionDateField: 'سیشن کی تاریخ',
     excused: 'رخصت / معذرت',
@@ -5479,7 +5550,8 @@ window.PRISM_I18N = {
     newFeeBtn: '+ نیا فیس بل',
     createFeeTitle: 'نیا فیس ریکارڈ بنائیں',
     itemLabelField: 'فیس کی تفصیل',
-    amountMinorField: 'رقم (چھوٹی اکائیوں میں عدد، مثلاً 4900 = 49.00)',
+    amountField: 'رقم (مثلاً 4900)',
+    amountMinorField: 'رقم (مثلاً 4900)',
     methodField: 'ادائیگی کا طریقہ',
     memberField: 'طالب علم / رکن',
     issueCertTitle: 'سرٹیفکیٹ جاری کریں',
@@ -5502,6 +5574,9 @@ window.PRISM_I18N = {
     phase2bPartialBanner: 'لائیو Postgres ڈیٹا: اسائنمنٹس، حاضری، فیس، کمیونٹی پوسٹس اور سرٹیفکیٹس۔',
     submitted: 'جمع شدہ',
     previewTag: 'پیش نظارہ',
+    loadingWorkspace: 'آپ کا ورک اسپیس لوڈ ہو رہا ہے…',
+    noAssignmentsYet: 'ابھی کوئی اسائنمنٹ نہیں۔ پہلی اسائنمنٹ بنائیں۔',
+    createdToast: 'بن گیا',
     postHeadlinePlaceholder: 'عنوان…',
     postDetailsPlaceholder: 'تفصیلات…',
   },
@@ -5869,7 +5944,7 @@ window.PRISM_MODE_DATA = {
 
 </script>
   <script>
-/* Prism Universal LMS — Interactive Engine v3 (Phase 2A: PrismDB + Live Vertical Slice)
+/* Prism Universal LMS — Interactive Engine (PrismDB live + mock fallback)
  * Zero direct localStorage calls live in this file — all access routes through window.PrismDB.
  */
 (() => {
@@ -5951,7 +6026,11 @@ window.PRISM_MODE_DATA = {
       assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [],
     },
     attendanceContainerId: null,
-    attendanceDate: new Date().toISOString().slice(0, 10),
+    attendanceDate: DB.dateInTimezone(DB.detectTimezone()),
+    attendanceDateTouched: false,
+    booting: DB.isSupabaseMode(),
+    loading: DB.isSupabaseMode(),
+    optimistic: {},
     selectedLiveAssignKey: null,
     verifyQuery: urlVerifyId,
     verifyResult: null,
@@ -6077,7 +6156,7 @@ window.PRISM_MODE_DATA = {
           instructor: memberMap[c.instructor_id] || (live.profile && live.profile.full_name) || '',
           enrolled: enrolledCount,
           priceMinor: c.price_minor || 0,
-          currency: c.currency || activeOrg().currency || 'USD',
+          currency: c.currency || activeOrg().currency || 'PKR',
           modules: cMods,
           lessons: cLessons,
           isLive: true,
@@ -6112,7 +6191,7 @@ window.PRISM_MODE_DATA = {
     set('lbl-c-cat', t('categoryField'));
     set('lbl-c-cohort', t('cohortField'));
     set('lbl-c-accent', t('accentField'));
-    set('lbl-c-price', t('priceMinorField'));
+    set('lbl-c-price', t('priceField'));
     set('lbl-c-desc', t('descField'));
     set('btn-c-cancel', t('cancel'));
     set('btn-c-submit', t('create'));
@@ -6165,7 +6244,7 @@ window.PRISM_MODE_DATA = {
     set('fee-modal-title', t('createFeeTitle'));
     set('lbl-f-member', t('memberField'));
     set('lbl-f-item', t('itemLabelField'));
-    set('lbl-f-amount', t('amountMinorField'));
+    set('lbl-f-amount', t('amountField'));
     set('lbl-f-currency', t('currencyField'));
     set('lbl-f-method', t('methodField'));
     set('lbl-f-container', t('containerField'));
@@ -6187,7 +6266,10 @@ window.PRISM_MODE_DATA = {
     const fCont = document.getElementById('new-fee-container');
     if (fCont) fCont.innerHTML = `<option value="">${esc(t('optionalNone'))}</option>` + courseOpts;
     const fCur = document.getElementById('new-fee-currency');
-    if (fCur && !fCur.value && activeOrg()) fCur.value = activeOrg().currency || 'USD';
+    const feeModal = document.getElementById('fee-modal');
+    if (fCur && (!feeModal || !feeModal.classList.contains('open'))) {
+      fCur.value = (activeOrg() && activeOrg().currency) || 'PKR';
+    }
 
     const memberOpts = live.members.length
       ? live.members.map((mb) => `<option value="${mb.user_id}" data-name="${esc(mb.full_name || mb.email)}">${esc(mb.full_name || mb.email)} (${esc(mb.role)})</option>`).join('')
@@ -6204,7 +6286,7 @@ window.PRISM_MODE_DATA = {
         .join('');
     }
     const tzInp = document.getElementById('new-org-tz');
-    if (tzInp && tzInp.value === 'UTC') tzInp.value = DB.detectTimezone();
+    if (tzInp && (tzInp.value === 'UTC' || tzInp.value === 'Asia/Karachi')) tzInp.value = DB.detectTimezone();
 
     const invCont = document.getElementById('invite-container');
     if (invCont) {
@@ -6238,6 +6320,26 @@ window.PRISM_MODE_DATA = {
     const mods = effectiveModules();
     const role = effectiveRole();
     const roleObj = window.PRISM_ROLES.find((r) => r.id === role) || window.PRISM_ROLES[0];
+
+    if (live.booting) {
+      document.getElementById('brand-org').textContent = t('loadingWorkspace');
+      document.getElementById('active-workspace-label').textContent = t('activeNow');
+      document.getElementById('search-placeholder').textContent = t('searchPlaceholder');
+      document.getElementById('mode-select').innerHTML = `<option value="">${esc(t('loadingWorkspace'))}</option>`;
+      document.getElementById('live-org-actions').style.display = 'none';
+      document.getElementById('role-pills').style.display = 'none';
+      document.getElementById('mobile-role-wrap').style.display = 'none';
+      document.getElementById('btn-auth-footer').style.display = 'none';
+      document.getElementById('profile-avatar').textContent = '…';
+      document.getElementById('profile-name').textContent = t('loadingWorkspace');
+      document.getElementById('profile-role').textContent = '…';
+      const bb = document.getElementById('backend-btn');
+      bb.textContent = t('loadingWorkspace');
+      document.getElementById('lang-toggle').textContent = state.lang === 'en' ? 'اردو' : 'EN';
+      document.getElementById('theme-toggle').innerHTML = state.theme === 'light' ? ICONS.moon : ICONS.sun;
+      document.getElementById('sidebar-nav').innerHTML = '';
+      return;
+    }
 
     const orgTitle = isLiveAuthed() && activeOrg()
       ? activeOrg().name
@@ -6480,13 +6582,13 @@ window.PRISM_MODE_DATA = {
       ? [
           { label: `${t('activeCourses')} ${tr.courses}`, value: courses.length, meta: `<strong>${totalLessons}</strong> ${tr.lessons} ${t('readySuffix')}` },
           { label: t('myProgress'), value: `${avgProgress}%`, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : `<strong><bdi dir="ltr">${state.xp} XP</bdi></strong> ${t('earnedSuffix')}` },
-          { label: tr.scoreMetric, value: isLiveAuthed() ? `${activeOrg().currency}` : mc.terms.scoreValue, meta: isLiveAuthed() ? esc(activeOrg().timezone) : (mods.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts')) },
+          { label: tr.scoreMetric, value: isLiveAuthed() ? `${activeOrg().currency || 'PKR'}` : mc.terms.scoreValue, meta: isLiveAuthed() ? esc(activeOrg().timezone) : (mods.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts')) },
           { label: isLiveAuthed() ? t('completed') : t('myPending'), value: pendingCount, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : (pendingCount ? tr.assignments : t('allCaughtUp')) },
         ]
       : [
           { label: `${t('activeCourses')} ${tr.courses}`, value: courses.length, meta: `<strong>${totalLessons}</strong> ${tr.lessons} ${t('readySuffix')}` },
           { label: `${t('totalLearners')} ${tr.students}`, value: totalStudents, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : `<strong><bdi dir="ltr">+12%</bdi></strong> ${t('thisTerm')}` },
-          { label: tr.scoreMetric, value: isLiveAuthed() ? `${activeOrg().country} · ${activeOrg().currency}` : mc.terms.scoreValue, meta: isLiveAuthed() ? esc(activeOrg().timezone) : (mods.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts')) },
+          { label: tr.scoreMetric, value: isLiveAuthed() ? `${activeOrg().country} · ${activeOrg().currency || 'PKR'}` : mc.terms.scoreValue, meta: isLiveAuthed() ? esc(activeOrg().timezone) : (mods.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts')) },
           { label: isLiveAuthed() ? t('completed') : t('pendingReviews'), value: pendingCount, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : (pendingCount ? t('readyForGrader') : t('allCaughtUp')) },
         ];
 
@@ -6499,7 +6601,7 @@ window.PRISM_MODE_DATA = {
     const courseCards = courses.length
       ? courses.map((c) => {
           const pct = courseProgress(c);
-          const priceLabel = c.isLive && c.priceMinor > 0 ? ` · ${DB.formatMoney(c.priceMinor, c.currency, state.lang)}` : '';
+          const priceLabel = c.priceMinor > 0 ? ` · ${DB.formatMoney(c.priceMinor, c.currency, state.lang)}` : '';
           return `<article class="card course-card">
             <div class="course-banner ${esc(c.accent)}"></div>
             <div class="course-body">
@@ -6625,6 +6727,33 @@ window.PRISM_MODE_DATA = {
     `;
   }
 
+  function renderSyllabus(course, activeLessonId) {
+    const lessonRow = (l) => `<button type="button" class="lesson-row ${l.id === activeLessonId ? 'active' : ''}" data-select-lesson="${l.id}">
+      <span class="check-dot ${l.completed ? 'done' : ''}">${l.completed ? '✓' : ''}</span>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:600;font-size:13px">${esc(l.title)}</div>
+        <div class="small muted">${esc(l.duration)} · ${esc(l.type)}</div>
+      </div>
+    </button>`;
+    const modules = (course.modules || []).slice().sort((a, b) => (a.position || 0) - (b.position || 0));
+    if (!modules.length) {
+      return `<div class="lesson-list">${course.lessons.map(lessonRow).join('')}</div>`;
+    }
+    const known = new Set(modules.map((md) => md.id));
+    const groups = modules.map((md) => ({
+      title: md.title,
+      lessons: course.lessons.filter((l) => l.moduleId === md.id),
+    }));
+    const ungrouped = course.lessons.filter((l) => !known.has(l.moduleId));
+    if (ungrouped.length) groups.push({ title: t('moduleField'), lessons: ungrouped });
+    return groups.map((g) => `
+      <h3 style="font-size:13px;margin:14px 0 6px">${esc(g.title)}</h3>
+      ${g.lessons.length
+        ? `<div class="lesson-list">${g.lessons.map(lessonRow).join('')}</div>`
+        : `<div class="small muted">${esc(t('noMatches'))}</div>`}
+    `).join('');
+  }
+
   function renderPlayer() {
     const tr = terms();
     const m = ms();
@@ -6644,7 +6773,12 @@ window.PRISM_MODE_DATA = {
           ${isLiveAuthed() && can.addLesson() ? `<button type="button" class="btn btn-secondary" data-open-modal="module-modal">+ ${esc(t('addModule'))}</button>` : ''}
           ${can.addLesson() ? `<button type="button" class="btn btn-primary" data-open-modal="lesson-modal">+ ${esc(t('addLesson'))}</button>` : ''}
         </div>
-      </div><div class="card card-pad muted">${esc(t('noMatches'))}</div>`;
+      </div>
+      <div class="card card-pad">
+        <h2 style="font-size:15px;margin:0 0 6px">${esc(terms().course)} ${esc(t('syllabusTitle'))}</h2>
+        ${renderSyllabus(course, null)}
+        ${!course.lessons.length && !(course.modules || []).length ? `<div class="small muted">${esc(t('noMatches'))}</div>` : ''}
+      </div>`;
     }
 
     const notes = m.data.notes[lesson.id] || [];
@@ -6784,15 +6918,7 @@ window.PRISM_MODE_DATA = {
 
           <div class="card card-pad">
             <h2 style="font-size:15px;margin:0 0 6px">${esc(tr.course)} ${esc(t('syllabusTitle'))}</h2>
-            <div class="lesson-list">
-              ${course.lessons.map((l) => `<button type="button" class="lesson-row ${l.id === lesson.id ? 'active' : ''}" data-select-lesson="${l.id}">
-                <span class="check-dot ${l.completed ? 'done' : ''}">${l.completed ? '✓' : ''}</span>
-                <div style="flex:1;min-width:0">
-                  <div style="font-weight:600;font-size:13px">${esc(l.title)}</div>
-                  <div class="small muted">${esc(l.duration)} · ${esc(l.type)}</div>
-                </div>
-              </button>`).join('')}
-            </div>
+            ${renderSyllabus(course, lesson.id)}
           </div>
         </div>
 
@@ -6920,7 +7046,12 @@ window.PRISM_MODE_DATA = {
           </div>
           ${isGrader ? `<div class="header-actions"><button type="button" class="btn btn-primary" data-open-modal="assignment-modal">${esc(t('newAssignmentBtn'))}</button></div>` : ''}
         </div>
-        ${!rows.length ? `<div class="card card-pad muted">${esc(isGrader ? t('noContainersYet') : t('allCaughtUp'))}</div>` : `
+        ${!rows.length ? `<div class="card card-pad muted">${esc(
+          (live.loading || live.booting) ? t('loadingWorkspace')
+            : isGrader
+              ? (live.slice.containers.length ? t('noAssignmentsYet') : t('noContainersYet'))
+              : t('allCaughtUp')
+        )}</div>` : `
         <div class="section-grid">
           <div class="card" style="overflow:hidden">
             <div class="swipe-hint">${esc(t('swipeHint'))}</div>
@@ -7258,7 +7389,7 @@ window.PRISM_MODE_DATA = {
 
     if (isLiveAuthed() && activeOrg()) {
       const tz = activeOrg().timezone || 'UTC';
-      const orgCurrency = activeOrg().currency || 'USD';
+      const orgCurrency = activeOrg().currency || 'PKR';
       const memberMap = {};
       live.members.forEach((mb) => { memberMap[mb.user_id] = mb.full_name || mb.email; });
       const list = isAdmin ? live.slice.fees : live.slice.fees.filter((f) => f.user_id === live.session.user.id);
@@ -7267,7 +7398,7 @@ window.PRISM_MODE_DATA = {
 
       return `
         <div class="page-header">
-          <div><h1 class="page-title">${esc(t('feesTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(isAdmin ? t('feesSub') : t('studentFeesSub'))}</p></div>
+          <div><h1 class="page-title">${esc(t('feesTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(isAdmin ? t('liveFeesSub') : t('liveStudentFeesSub'))}</p></div>
           ${isAdmin ? `<div class="header-actions"><button type="button" class="btn btn-primary" data-open-modal="fee-modal">${esc(t('newFeeBtn'))}</button></div>` : ''}
         </div>
         <section class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
@@ -7338,7 +7469,7 @@ window.PRISM_MODE_DATA = {
         : live.slice.certificates;
       return `
         <div class="page-header">
-          <div><h1 class="page-title">${esc(t('certTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(t('certSub'))}</p></div>
+          <div><h1 class="page-title">${esc(t('certTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(t('liveCertSub'))}</p></div>
           <div class="header-actions">
             <button type="button" class="btn btn-secondary" data-open-verify="">${esc(t('openVerifyLink'))}</button>
             ${can.issueCert() ? `<button type="button" class="btn btn-primary" data-open-modal="cert-modal">+ ${esc(t('issueCertTitle'))}</button>` : ''}
@@ -7447,6 +7578,10 @@ window.PRISM_MODE_DATA = {
 
   function renderMain() {
     const main = document.getElementById('app-main');
+    if (live.booting && !live.publicVerifyOpen) {
+      main.innerHTML = `<div class="card card-pad muted" role="status">${esc(t('loadingWorkspace'))}</div>`;
+      return;
+    }
     if (live.publicVerifyOpen) {
       main.innerHTML = renderPublicVerify();
       return;
@@ -7499,18 +7634,47 @@ window.PRISM_MODE_DATA = {
 
   /* ---------------- LIVE SUPABASE SYNC ---------------- */
 
+  let refreshSeq = 0;
+
+  /* Insert/replace a just-created row locally so lists update instantly,
+     before the full workspace reload finishes. */
+  function upsertLiveRow(key, row, append = false) {
+    if (!row || !row.id || !Array.isArray(live.slice[key])) return;
+    live.optimistic[key] = live.optimistic[key] || {};
+    live.optimistic[key][row.id] = { row, append };
+    const list = live.slice[key];
+    const idx = list.findIndex((x) => x.id === row.id);
+    if (idx >= 0) list[idx] = Object.assign({}, list[idx], row);
+    else if (append) list.push(row);
+    else list.unshift(row);
+  }
+
+  async function refreshAfterCreate(updates, toastMsg) {
+    (updates || []).forEach(([key, row, append]) => upsertLiveRow(key, row, append));
+    render();
+    if (toastMsg) showToast(toastMsg);
+    await refreshLiveData();
+    if (toastMsg) showToast(toastMsg);
+  }
+
   async function refreshLiveData() {
-    if (!DB.isSupabaseMode()) return;
+    if (!DB.isSupabaseMode()) { live.booting = false; live.loading = false; return; }
+    const seq = ++refreshSeq;
+    live.loading = true;
     try {
-      live.session = await DB.getSession();
+      const session = await DB.getSession();
+      if (seq !== refreshSeq) return;
+      live.session = session;
       if (!live.session) {
         live.orgs = [];
         live.activeOrgId = null;
-        render();
+        live.members = [];
         return;
       }
-      live.profile = await DB.getMyProfile();
-      live.orgs = await DB.listMyOrganizations();
+      const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
+      if (seq !== refreshSeq) return;
+      live.profile = profile;
+      live.orgs = orgs;
       if (live.orgs.length && !live.orgs.find((o) => o.id === live.activeOrgId)) {
         live.activeOrgId = live.orgs[0].id;
       }
@@ -7519,18 +7683,39 @@ window.PRISM_MODE_DATA = {
           DB.loadWorkspaceSlice(live.activeOrgId),
           DB.listMembers(live.activeOrgId).catch(() => []),
         ]);
+        if (seq !== refreshSeq) return;
         live.slice = slice;
+        // Keep just-created rows visible even if a reload races the write,
+        // and preserve locally entered fields the server row came back without.
+        Object.entries(live.optimistic).forEach(([key, rows]) => {
+          if (!Array.isArray(live.slice[key])) return;
+          Object.values(rows).forEach(({ row, append }) => {
+            const idx = live.slice[key].findIndex((x) => x.id === row.id);
+            if (idx < 0) {
+              if (append) live.slice[key].push(row); else live.slice[key].unshift(row);
+            } else if (key === 'certificates' && !live.slice[key][idx].instructor_name && row.instructor_name) {
+              live.slice[key][idx] = Object.assign({}, live.slice[key][idx], { instructor_name: row.instructor_name });
+            }
+          });
+        });
         live.members = members;
+        if (!live.attendanceDateTouched && activeOrg()) {
+          live.attendanceDate = DB.dateInTimezone(activeOrg().timezone || DB.detectTimezone());
+        }
         const courses = getActiveCoursesList();
         if (courses.length && !courses.find((c) => c.id === ms().activeCourseId)) {
           ms().activeCourseId = courses[0].id;
           ms().activeLessonId = (courses[0].lessons[0] || {}).id || null;
         }
       }
-      render();
     } catch (err) {
-      showToast(err.message || 'Sync error');
-      render();
+      if (seq === refreshSeq) showToast(err.message || 'Sync error');
+    } finally {
+      if (seq === refreshSeq) {
+        live.loading = false;
+        live.booting = false;
+        render();
+      }
     }
   }
 
@@ -7617,6 +7802,8 @@ window.PRISM_MODE_DATA = {
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
+      live.attendanceDateTouched = false;
+      live.attendanceContainerId = null;
       closeSidebar();
       await refreshLiveData();
     } else {
@@ -7628,7 +7815,8 @@ window.PRISM_MODE_DATA = {
   document.getElementById('search-trigger').addEventListener('click', openCmdPalette);
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
-    live.session = null; live.orgs = []; live.activeOrgId = null;
+    live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
+    live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [] };
     showToast(t('signOut'));
     render();
   });
@@ -7746,9 +7934,8 @@ window.PRISM_MODE_DATA = {
       const nextCompleted = !lesson.completed;
       if (isLiveAuthed()) {
         try {
-          await DB.setLessonProgress({ orgId: activeOrg().id, containerId: course.id, lessonId: lesson.id, completed: nextCompleted });
-          await refreshLiveData();
-          showToast(nextCompleted ? t('completed') : t('pending'));
+          const prog = await DB.setLessonProgress({ orgId: activeOrg().id, containerId: course.id, lessonId: lesson.id, completed: nextCompleted });
+          await refreshAfterCreate([['progress', prog]], nextCompleted ? t('completed') : t('pending'));
         } catch (err) {
           showToast(err.message);
         }
@@ -7786,8 +7973,11 @@ window.PRISM_MODE_DATA = {
     if (delPostBtn && isLiveAuthed()) {
       try {
         await DB.deleteCommunityPost(delPostBtn.dataset.deletePost);
-        await refreshLiveData();
+        live.slice.community = live.slice.community.filter((p) => p.id !== delPostBtn.dataset.deletePost);
+        if (live.optimistic.community) delete live.optimistic.community[delPostBtn.dataset.deletePost];
+        render();
         showToast(t('postDeleted'));
+        await refreshLiveData();
       } catch (err) {
         showToast(err.message);
       }
@@ -7798,14 +7988,13 @@ window.PRISM_MODE_DATA = {
     if (liveAttBtn && isLiveAuthed() && can.markAttendance()) {
       const [userId, st] = liveAttBtn.dataset.liveAtt.split(':');
       try {
-        await DB.markAttendance(activeOrg().id, {
+        const rec = await DB.markAttendance(activeOrg().id, {
           containerId: live.attendanceContainerId,
           userId,
           sessionDate: live.attendanceDate,
           status: st,
         });
-        await refreshLiveData();
-        showToast(st);
+        await refreshAfterCreate([['attendance', rec]], st);
       } catch (err) {
         showToast(err.message);
       }
@@ -7816,9 +8005,8 @@ window.PRISM_MODE_DATA = {
     if (liveFeeBtn && isLiveAuthed() && can.manageFees()) {
       const [feeId, nextStatus] = liveFeeBtn.dataset.liveFee.split(':');
       try {
-        await DB.setFeeStatus(feeId, nextStatus);
-        await refreshLiveData();
-        showToast(nextStatus);
+        const fee = await DB.setFeeStatus(feeId, nextStatus);
+        await refreshAfterCreate([['fees', fee]], nextStatus);
       } catch (err) {
         showToast(err.message);
       }
@@ -7854,7 +8042,7 @@ window.PRISM_MODE_DATA = {
       if (!can.issueCert()) return;
       const id = `PRM-2026-${Math.floor(1000 + Math.random() * 8999)}`;
       const course = getActiveCourse();
-      ms().data.certificates.unshift({ id, learner: window.PRISM_ROLES.find((r) => r.id === state.role).user, isMine: state.role === 'student', course: course ? course.title : 'Completion', issued: 'Dec 31, 2026', instructor: course ? course.instructor : 'Admin' });
+      ms().data.certificates.unshift({ id, learner: window.PRISM_ROLES.find((r) => r.id === state.role).user, isMine: state.role === 'student', course: course ? course.title : 'Completion', issued: new Date().toLocaleDateString(state.lang === 'ur' ? 'ur-PK' : 'en', { dateStyle: 'medium' }), instructor: course ? course.instructor : 'Admin' });
       showToast(id); renderMain(); saveState(); return;
     }
 
@@ -7927,7 +8115,9 @@ window.PRISM_MODE_DATA = {
       live.attendanceContainerId = e.target.value;
       renderMain();
     } else if (e.target.id === 'att-date-input') {
-      live.attendanceDate = e.target.value || new Date().toISOString().slice(0, 10);
+      live.attendanceDateTouched = Boolean(e.target.value);
+      live.attendanceDate = e.target.value
+        || DB.dateInTimezone((activeOrg() && activeOrg().timezone) || DB.detectTimezone());
       renderMain();
     } else if (e.target.id === 'new-cert-member') {
       const opt = e.target.options[e.target.selectedIndex];
@@ -7986,7 +8176,7 @@ window.PRISM_MODE_DATA = {
             email, password,
             fullName: document.getElementById('auth-name').value.trim(),
             locale: document.getElementById('auth-locale').value,
-            timezone: document.getElementById('auth-tz').value.trim() || 'UTC',
+            timezone: document.getElementById('auth-tz').value.trim() || DB.detectTimezone(),
           });
         } else {
           await DB.signIn({ email, password });
@@ -8007,14 +8197,16 @@ window.PRISM_MODE_DATA = {
           name: document.getElementById('new-org-name').value.trim(),
           mode,
           country: document.getElementById('new-org-country').value.trim().toUpperCase(),
-          currency: document.getElementById('new-org-currency').value.trim().toUpperCase(),
-          timezone: document.getElementById('new-org-tz').value.trim() || 'UTC',
+          currency: DB.normalizeCurrency(document.getElementById('new-org-currency').value),
+          timezone: document.getElementById('new-org-tz').value.trim() || DB.detectTimezone(),
           defaultLocale: document.getElementById('new-org-locale').value,
           enabledModules: window.PRISM_MODES[mode].defaultModules,
         });
         live.activeOrgId = org.id;
+        live.attendanceDateTouched = false;
         e.target.reset();
         document.getElementById('org-modal').classList.remove('open');
+        showToast(org.name);
         await refreshLiveData();
         showToast(org.name);
       } catch (err) {
@@ -8045,7 +8237,8 @@ window.PRISM_MODE_DATA = {
       if (!can.createCourse()) return;
       const title = document.getElementById('new-course-title').value.trim();
       const code = document.getElementById('new-course-code').value.trim();
-      const priceMinor = Number(document.getElementById('new-course-price').value || 0);
+      const priceCurrency = (isLiveAuthed() && activeOrg() && activeOrg().currency) || 'PKR';
+      const priceMinor = DB.majorToMinor(document.getElementById('new-course-price').value || 0, priceCurrency);
       if (isLiveAuthed() && activeOrg()) {
         try {
           const c = await DB.createContainer(activeOrg().id, {
@@ -8055,14 +8248,13 @@ window.PRISM_MODE_DATA = {
             accent: document.getElementById('new-course-accent').value,
             description: document.getElementById('new-course-desc').value.trim(),
             priceMinor,
-            currency: activeOrg().currency,
+            currency: priceCurrency,
           });
-          await DB.createModule(activeOrg().id, c.id, 'Module 1', 0);
+          const firstModule = await DB.createModule(activeOrg().id, c.id, 'Module 1', 0);
           ms().activeCourseId = c.id;
           e.target.reset();
           document.getElementById('course-modal').classList.remove('open');
-          await refreshLiveData();
-          showToast(title);
+          await refreshAfterCreate([['containers', c], ['modules', firstModule, true]], `${t('createdToast')}: ${title}`);
         } catch (err) {
           showToast(err.message);
         }
@@ -8075,6 +8267,9 @@ window.PRISM_MODE_DATA = {
         instructor: window.PRISM_ROLES.find((r) => r.id === state.role).user,
         cohort: document.getElementById('new-course-cohort').value.trim() || 'New Cohort',
         enrolled: 1,
+        priceMinor,
+        currency: priceCurrency,
+        modules: [],
         accent: document.getElementById('new-course-accent').value,
         description: document.getElementById('new-course-desc').value.trim() || 'Fresh curriculum ready to customize.',
         lessons: [{
@@ -8096,11 +8291,11 @@ window.PRISM_MODE_DATA = {
       const course = getActiveCourse();
       if (!course) return;
       try {
-        await DB.createModule(activeOrg().id, course.id, document.getElementById('new-module-title').value.trim(), course.modules.length);
+        const modTitle = document.getElementById('new-module-title').value.trim();
+        const createdModule = await DB.createModule(activeOrg().id, course.id, modTitle, (course.modules || []).length);
         e.target.reset();
         document.getElementById('module-modal').classList.remove('open');
-        await refreshLiveData();
-        showToast(t('addModule'));
+        await refreshAfterCreate([['modules', createdModule, true]], `${t('createdToast')}: ${modTitle}`);
       } catch (err) {
         showToast(err.message);
       }
@@ -8125,11 +8320,12 @@ window.PRISM_MODE_DATA = {
       if (isLiveAuthed() && activeOrg()) {
         try {
           let modId = document.getElementById('new-lesson-module').value;
+          let createdMod = null;
           if (!modId) {
             const firstMod = course.modules && course.modules[0];
             if (firstMod) modId = firstMod.id;
             else {
-              const createdMod = await DB.createModule(activeOrg().id, course.id, 'Module 1', 0);
+              createdMod = await DB.createModule(activeOrg().id, course.id, 'Module 1', 0);
               modId = createdMod.id;
             }
           }
@@ -8144,8 +8340,10 @@ window.PRISM_MODE_DATA = {
           ms().activeLessonId = created.id;
           e.target.reset();
           document.getElementById('lesson-modal').classList.remove('open');
-          await refreshLiveData();
-          showToast(title);
+          await refreshAfterCreate(
+            createdMod ? [['modules', createdMod, true], ['lessons', created, true]] : [['lessons', created, true]],
+            `${t('createdToast')}: ${title}`
+          );
         } catch (err) {
           showToast(err.message);
         }
@@ -8227,17 +8425,17 @@ window.PRISM_MODE_DATA = {
       if (!isLiveAuthed() || !activeOrg() || !can.grade()) return;
       try {
         const dueRaw = document.getElementById('new-assign-due').value;
-        await DB.createAssignment(activeOrg().id, {
+        const assignTitle = document.getElementById('new-assign-title').value.trim();
+        const createdAssign = await DB.createAssignment(activeOrg().id, {
           containerId: document.getElementById('new-assign-container').value,
-          title: document.getElementById('new-assign-title').value.trim(),
+          title: assignTitle,
           maxScore: Number(document.getElementById('new-assign-max').value || 100),
-          dueAt: dueRaw ? new Date(`${dueRaw}T23:59:59Z`).toISOString() : null,
+          dueAt: dueRaw ? DB.zonedDateTimeToUtcIso(dueRaw, '23:59:59', activeOrg().timezone || DB.detectTimezone()) : null,
           instructions: document.getElementById('new-assign-instructions').value.trim(),
         });
         e.target.reset();
         document.getElementById('assignment-modal').classList.remove('open');
-        await refreshLiveData();
-        showToast(t('createAssignmentTitle'));
+        await refreshAfterCreate([['assignments', createdAssign]], `${t('createdToast')}: ${assignTitle}`);
       } catch (err) {
         showToast(err.message);
       }
@@ -8250,9 +8448,8 @@ window.PRISM_MODE_DATA = {
       try {
         const score = Number(document.getElementById('live-grade-score').value);
         const feedback = document.getElementById('live-grade-feedback').value.trim();
-        await DB.gradeSubmission(subId, { score, feedback });
-        await refreshLiveData();
-        showToast(`${t('graded')} (${score})`);
+        const graded = await DB.gradeSubmission(subId, { score, feedback });
+        await refreshAfterCreate([['submissions', graded]], `${t('graded')} (${score})`);
       } catch (err) {
         showToast(err.message);
       }
@@ -8263,12 +8460,11 @@ window.PRISM_MODE_DATA = {
       if (!isLiveAuthed() || !activeOrg()) return;
       const assignId = e.target.dataset.assignId;
       try {
-        await DB.submitAssignment(activeOrg().id, {
+        const submitted = await DB.submitAssignment(activeOrg().id, {
           assignmentId: assignId,
           body: document.getElementById('live-student-work').value.trim(),
         });
-        await refreshLiveData();
-        showToast(t('submitWork'));
+        await refreshAfterCreate([['submissions', submitted]], t('submitWork'));
       } catch (err) {
         showToast(err.message);
       }
@@ -8278,18 +8474,20 @@ window.PRISM_MODE_DATA = {
     if (e.target.id === 'fee-form') {
       if (!isLiveAuthed() || !activeOrg() || !can.manageFees()) return;
       try {
-        await DB.createFeeRecord(activeOrg().id, {
+        const feeCurrency = DB.normalizeCurrency(
+          document.getElementById('new-fee-currency').value || activeOrg().currency || 'PKR'
+        );
+        const createdFee = await DB.createFeeRecord(activeOrg().id, {
           userId: document.getElementById('new-fee-member').value,
           containerId: document.getElementById('new-fee-container').value || null,
           itemLabel: document.getElementById('new-fee-item').value.trim(),
-          amountMinor: Number(document.getElementById('new-fee-amount').value || 0),
-          currency: document.getElementById('new-fee-currency').value.trim().toUpperCase(),
+          amountMinor: DB.majorToMinor(document.getElementById('new-fee-amount').value || 0, feeCurrency),
+          currency: feeCurrency,
           method: document.getElementById('new-fee-method').value.trim() || 'manual',
         });
         e.target.reset();
         document.getElementById('fee-modal').classList.remove('open');
-        await refreshLiveData();
-        showToast(t('createFeeTitle'));
+        await refreshAfterCreate([['fees', createdFee]], `${t('createdToast')}: ${DB.formatMoney(createdFee.amount_minor, createdFee.currency, state.lang)}`);
       } catch (err) {
         showToast(err.message);
       }
@@ -8299,16 +8497,20 @@ window.PRISM_MODE_DATA = {
     if (e.target.id === 'cert-form') {
       if (!isLiveAuthed() || !activeOrg() || !can.issueCert()) return;
       try {
+        const instructorName = document.getElementById('new-cert-instructor').value.trim();
         const cert = await DB.issueCertificate(activeOrg().id, {
           userId: document.getElementById('new-cert-member').value,
           holderName: document.getElementById('new-cert-holder').value.trim(),
           courseTitle: document.getElementById('new-cert-course').value.trim(),
-          instructorName: document.getElementById('new-cert-instructor').value.trim(),
+          instructorName,
+          timezone: activeOrg().timezone || DB.detectTimezone(),
         });
         e.target.reset();
         document.getElementById('cert-modal').classList.remove('open');
-        await refreshLiveData();
-        showToast(cert.verify_id);
+        await refreshAfterCreate(
+          [['certificates', Object.assign({}, cert, { instructor_name: cert.instructor_name || instructorName })]],
+          cert.verify_id
+        );
       } catch (err) {
         showToast(err.message);
       }
@@ -8318,15 +8520,14 @@ window.PRISM_MODE_DATA = {
     if (e.target.id === 'post-form') {
       if (isLiveAuthed() && activeOrg()) {
         try {
-          await DB.createCommunityPost(activeOrg().id, {
+          const createdPost = await DB.createCommunityPost(activeOrg().id, {
             tag: document.getElementById('post-tag').value,
             title: document.getElementById('post-title').value.trim(),
             body: document.getElementById('post-body').value.trim(),
           });
           e.target.reset();
           state.communityFilter = 'All';
-          await refreshLiveData();
-          showToast(t('publishPost'));
+          await refreshAfterCreate([['community', createdPost]], t('publishPost'));
         } catch (err) {
           showToast(err.message);
         }
@@ -8350,7 +8551,11 @@ window.PRISM_MODE_DATA = {
   }
   if (DB.isSupabaseMode()) {
     DB.onAuthStateChange(() => { refreshLiveData(); });
-    if (!urlVerifyId) refreshLiveData();
+    refreshLiveData();
+  } else {
+    live.booting = false;
+    live.loading = false;
+    render();
   }
 })();
 

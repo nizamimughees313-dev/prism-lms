@@ -1,4 +1,4 @@
-/* Prism Universal LMS — Interactive Engine v3 (Phase 2A: PrismDB + Live Vertical Slice)
+/* Prism Universal LMS — Interactive Engine (PrismDB live + mock fallback)
  * Zero direct localStorage calls live in this file — all access routes through window.PrismDB.
  */
 (() => {
@@ -80,7 +80,11 @@
       assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [],
     },
     attendanceContainerId: null,
-    attendanceDate: new Date().toISOString().slice(0, 10),
+    attendanceDate: DB.dateInTimezone(DB.detectTimezone()),
+    attendanceDateTouched: false,
+    booting: DB.isSupabaseMode(),
+    loading: DB.isSupabaseMode(),
+    optimistic: {},
     selectedLiveAssignKey: null,
     verifyQuery: urlVerifyId,
     verifyResult: null,
@@ -206,7 +210,7 @@
           instructor: memberMap[c.instructor_id] || (live.profile && live.profile.full_name) || '',
           enrolled: enrolledCount,
           priceMinor: c.price_minor || 0,
-          currency: c.currency || activeOrg().currency || 'USD',
+          currency: c.currency || activeOrg().currency || 'PKR',
           modules: cMods,
           lessons: cLessons,
           isLive: true,
@@ -241,7 +245,7 @@
     set('lbl-c-cat', t('categoryField'));
     set('lbl-c-cohort', t('cohortField'));
     set('lbl-c-accent', t('accentField'));
-    set('lbl-c-price', t('priceMinorField'));
+    set('lbl-c-price', t('priceField'));
     set('lbl-c-desc', t('descField'));
     set('btn-c-cancel', t('cancel'));
     set('btn-c-submit', t('create'));
@@ -294,7 +298,7 @@
     set('fee-modal-title', t('createFeeTitle'));
     set('lbl-f-member', t('memberField'));
     set('lbl-f-item', t('itemLabelField'));
-    set('lbl-f-amount', t('amountMinorField'));
+    set('lbl-f-amount', t('amountField'));
     set('lbl-f-currency', t('currencyField'));
     set('lbl-f-method', t('methodField'));
     set('lbl-f-container', t('containerField'));
@@ -316,7 +320,10 @@
     const fCont = document.getElementById('new-fee-container');
     if (fCont) fCont.innerHTML = `<option value="">${esc(t('optionalNone'))}</option>` + courseOpts;
     const fCur = document.getElementById('new-fee-currency');
-    if (fCur && !fCur.value && activeOrg()) fCur.value = activeOrg().currency || 'USD';
+    const feeModal = document.getElementById('fee-modal');
+    if (fCur && (!feeModal || !feeModal.classList.contains('open'))) {
+      fCur.value = (activeOrg() && activeOrg().currency) || 'PKR';
+    }
 
     const memberOpts = live.members.length
       ? live.members.map((mb) => `<option value="${mb.user_id}" data-name="${esc(mb.full_name || mb.email)}">${esc(mb.full_name || mb.email)} (${esc(mb.role)})</option>`).join('')
@@ -333,7 +340,7 @@
         .join('');
     }
     const tzInp = document.getElementById('new-org-tz');
-    if (tzInp && tzInp.value === 'UTC') tzInp.value = DB.detectTimezone();
+    if (tzInp && (tzInp.value === 'UTC' || tzInp.value === 'Asia/Karachi')) tzInp.value = DB.detectTimezone();
 
     const invCont = document.getElementById('invite-container');
     if (invCont) {
@@ -367,6 +374,26 @@
     const mods = effectiveModules();
     const role = effectiveRole();
     const roleObj = window.PRISM_ROLES.find((r) => r.id === role) || window.PRISM_ROLES[0];
+
+    if (live.booting) {
+      document.getElementById('brand-org').textContent = t('loadingWorkspace');
+      document.getElementById('active-workspace-label').textContent = t('activeNow');
+      document.getElementById('search-placeholder').textContent = t('searchPlaceholder');
+      document.getElementById('mode-select').innerHTML = `<option value="">${esc(t('loadingWorkspace'))}</option>`;
+      document.getElementById('live-org-actions').style.display = 'none';
+      document.getElementById('role-pills').style.display = 'none';
+      document.getElementById('mobile-role-wrap').style.display = 'none';
+      document.getElementById('btn-auth-footer').style.display = 'none';
+      document.getElementById('profile-avatar').textContent = '…';
+      document.getElementById('profile-name').textContent = t('loadingWorkspace');
+      document.getElementById('profile-role').textContent = '…';
+      const bb = document.getElementById('backend-btn');
+      bb.textContent = t('loadingWorkspace');
+      document.getElementById('lang-toggle').textContent = state.lang === 'en' ? 'اردو' : 'EN';
+      document.getElementById('theme-toggle').innerHTML = state.theme === 'light' ? ICONS.moon : ICONS.sun;
+      document.getElementById('sidebar-nav').innerHTML = '';
+      return;
+    }
 
     const orgTitle = isLiveAuthed() && activeOrg()
       ? activeOrg().name
@@ -609,13 +636,13 @@
       ? [
           { label: `${t('activeCourses')} ${tr.courses}`, value: courses.length, meta: `<strong>${totalLessons}</strong> ${tr.lessons} ${t('readySuffix')}` },
           { label: t('myProgress'), value: `${avgProgress}%`, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : `<strong><bdi dir="ltr">${state.xp} XP</bdi></strong> ${t('earnedSuffix')}` },
-          { label: tr.scoreMetric, value: isLiveAuthed() ? `${activeOrg().currency}` : mc.terms.scoreValue, meta: isLiveAuthed() ? esc(activeOrg().timezone) : (mods.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts')) },
+          { label: tr.scoreMetric, value: isLiveAuthed() ? `${activeOrg().currency || 'PKR'}` : mc.terms.scoreValue, meta: isLiveAuthed() ? esc(activeOrg().timezone) : (mods.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts')) },
           { label: isLiveAuthed() ? t('completed') : t('myPending'), value: pendingCount, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : (pendingCount ? tr.assignments : t('allCaughtUp')) },
         ]
       : [
           { label: `${t('activeCourses')} ${tr.courses}`, value: courses.length, meta: `<strong>${totalLessons}</strong> ${tr.lessons} ${t('readySuffix')}` },
           { label: `${t('totalLearners')} ${tr.students}`, value: totalStudents, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : `<strong><bdi dir="ltr">+12%</bdi></strong> ${t('thisTerm')}` },
-          { label: tr.scoreMetric, value: isLiveAuthed() ? `${activeOrg().country} · ${activeOrg().currency}` : mc.terms.scoreValue, meta: isLiveAuthed() ? esc(activeOrg().timezone) : (mods.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts')) },
+          { label: tr.scoreMetric, value: isLiveAuthed() ? `${activeOrg().country} · ${activeOrg().currency || 'PKR'}` : mc.terms.scoreValue, meta: isLiveAuthed() ? esc(activeOrg().timezone) : (mods.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts')) },
           { label: isLiveAuthed() ? t('completed') : t('pendingReviews'), value: pendingCount, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : (pendingCount ? t('readyForGrader') : t('allCaughtUp')) },
         ];
 
@@ -628,7 +655,7 @@
     const courseCards = courses.length
       ? courses.map((c) => {
           const pct = courseProgress(c);
-          const priceLabel = c.isLive && c.priceMinor > 0 ? ` · ${DB.formatMoney(c.priceMinor, c.currency, state.lang)}` : '';
+          const priceLabel = c.priceMinor > 0 ? ` · ${DB.formatMoney(c.priceMinor, c.currency, state.lang)}` : '';
           return `<article class="card course-card">
             <div class="course-banner ${esc(c.accent)}"></div>
             <div class="course-body">
@@ -754,6 +781,33 @@
     `;
   }
 
+  function renderSyllabus(course, activeLessonId) {
+    const lessonRow = (l) => `<button type="button" class="lesson-row ${l.id === activeLessonId ? 'active' : ''}" data-select-lesson="${l.id}">
+      <span class="check-dot ${l.completed ? 'done' : ''}">${l.completed ? '✓' : ''}</span>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:600;font-size:13px">${esc(l.title)}</div>
+        <div class="small muted">${esc(l.duration)} · ${esc(l.type)}</div>
+      </div>
+    </button>`;
+    const modules = (course.modules || []).slice().sort((a, b) => (a.position || 0) - (b.position || 0));
+    if (!modules.length) {
+      return `<div class="lesson-list">${course.lessons.map(lessonRow).join('')}</div>`;
+    }
+    const known = new Set(modules.map((md) => md.id));
+    const groups = modules.map((md) => ({
+      title: md.title,
+      lessons: course.lessons.filter((l) => l.moduleId === md.id),
+    }));
+    const ungrouped = course.lessons.filter((l) => !known.has(l.moduleId));
+    if (ungrouped.length) groups.push({ title: t('moduleField'), lessons: ungrouped });
+    return groups.map((g) => `
+      <h3 style="font-size:13px;margin:14px 0 6px">${esc(g.title)}</h3>
+      ${g.lessons.length
+        ? `<div class="lesson-list">${g.lessons.map(lessonRow).join('')}</div>`
+        : `<div class="small muted">${esc(t('noMatches'))}</div>`}
+    `).join('');
+  }
+
   function renderPlayer() {
     const tr = terms();
     const m = ms();
@@ -773,7 +827,12 @@
           ${isLiveAuthed() && can.addLesson() ? `<button type="button" class="btn btn-secondary" data-open-modal="module-modal">+ ${esc(t('addModule'))}</button>` : ''}
           ${can.addLesson() ? `<button type="button" class="btn btn-primary" data-open-modal="lesson-modal">+ ${esc(t('addLesson'))}</button>` : ''}
         </div>
-      </div><div class="card card-pad muted">${esc(t('noMatches'))}</div>`;
+      </div>
+      <div class="card card-pad">
+        <h2 style="font-size:15px;margin:0 0 6px">${esc(terms().course)} ${esc(t('syllabusTitle'))}</h2>
+        ${renderSyllabus(course, null)}
+        ${!course.lessons.length && !(course.modules || []).length ? `<div class="small muted">${esc(t('noMatches'))}</div>` : ''}
+      </div>`;
     }
 
     const notes = m.data.notes[lesson.id] || [];
@@ -913,15 +972,7 @@
 
           <div class="card card-pad">
             <h2 style="font-size:15px;margin:0 0 6px">${esc(tr.course)} ${esc(t('syllabusTitle'))}</h2>
-            <div class="lesson-list">
-              ${course.lessons.map((l) => `<button type="button" class="lesson-row ${l.id === lesson.id ? 'active' : ''}" data-select-lesson="${l.id}">
-                <span class="check-dot ${l.completed ? 'done' : ''}">${l.completed ? '✓' : ''}</span>
-                <div style="flex:1;min-width:0">
-                  <div style="font-weight:600;font-size:13px">${esc(l.title)}</div>
-                  <div class="small muted">${esc(l.duration)} · ${esc(l.type)}</div>
-                </div>
-              </button>`).join('')}
-            </div>
+            ${renderSyllabus(course, lesson.id)}
           </div>
         </div>
 
@@ -1049,7 +1100,12 @@
           </div>
           ${isGrader ? `<div class="header-actions"><button type="button" class="btn btn-primary" data-open-modal="assignment-modal">${esc(t('newAssignmentBtn'))}</button></div>` : ''}
         </div>
-        ${!rows.length ? `<div class="card card-pad muted">${esc(isGrader ? t('noContainersYet') : t('allCaughtUp'))}</div>` : `
+        ${!rows.length ? `<div class="card card-pad muted">${esc(
+          (live.loading || live.booting) ? t('loadingWorkspace')
+            : isGrader
+              ? (live.slice.containers.length ? t('noAssignmentsYet') : t('noContainersYet'))
+              : t('allCaughtUp')
+        )}</div>` : `
         <div class="section-grid">
           <div class="card" style="overflow:hidden">
             <div class="swipe-hint">${esc(t('swipeHint'))}</div>
@@ -1387,7 +1443,7 @@
 
     if (isLiveAuthed() && activeOrg()) {
       const tz = activeOrg().timezone || 'UTC';
-      const orgCurrency = activeOrg().currency || 'USD';
+      const orgCurrency = activeOrg().currency || 'PKR';
       const memberMap = {};
       live.members.forEach((mb) => { memberMap[mb.user_id] = mb.full_name || mb.email; });
       const list = isAdmin ? live.slice.fees : live.slice.fees.filter((f) => f.user_id === live.session.user.id);
@@ -1396,7 +1452,7 @@
 
       return `
         <div class="page-header">
-          <div><h1 class="page-title">${esc(t('feesTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(isAdmin ? t('feesSub') : t('studentFeesSub'))}</p></div>
+          <div><h1 class="page-title">${esc(t('feesTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(isAdmin ? t('liveFeesSub') : t('liveStudentFeesSub'))}</p></div>
           ${isAdmin ? `<div class="header-actions"><button type="button" class="btn btn-primary" data-open-modal="fee-modal">${esc(t('newFeeBtn'))}</button></div>` : ''}
         </div>
         <section class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
@@ -1467,7 +1523,7 @@
         : live.slice.certificates;
       return `
         <div class="page-header">
-          <div><h1 class="page-title">${esc(t('certTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(t('certSub'))}</p></div>
+          <div><h1 class="page-title">${esc(t('certTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(t('liveCertSub'))}</p></div>
           <div class="header-actions">
             <button type="button" class="btn btn-secondary" data-open-verify="">${esc(t('openVerifyLink'))}</button>
             ${can.issueCert() ? `<button type="button" class="btn btn-primary" data-open-modal="cert-modal">+ ${esc(t('issueCertTitle'))}</button>` : ''}
@@ -1576,6 +1632,10 @@
 
   function renderMain() {
     const main = document.getElementById('app-main');
+    if (live.booting && !live.publicVerifyOpen) {
+      main.innerHTML = `<div class="card card-pad muted" role="status">${esc(t('loadingWorkspace'))}</div>`;
+      return;
+    }
     if (live.publicVerifyOpen) {
       main.innerHTML = renderPublicVerify();
       return;
@@ -1628,18 +1688,47 @@
 
   /* ---------------- LIVE SUPABASE SYNC ---------------- */
 
+  let refreshSeq = 0;
+
+  /* Insert/replace a just-created row locally so lists update instantly,
+     before the full workspace reload finishes. */
+  function upsertLiveRow(key, row, append = false) {
+    if (!row || !row.id || !Array.isArray(live.slice[key])) return;
+    live.optimistic[key] = live.optimistic[key] || {};
+    live.optimistic[key][row.id] = { row, append };
+    const list = live.slice[key];
+    const idx = list.findIndex((x) => x.id === row.id);
+    if (idx >= 0) list[idx] = Object.assign({}, list[idx], row);
+    else if (append) list.push(row);
+    else list.unshift(row);
+  }
+
+  async function refreshAfterCreate(updates, toastMsg) {
+    (updates || []).forEach(([key, row, append]) => upsertLiveRow(key, row, append));
+    render();
+    if (toastMsg) showToast(toastMsg);
+    await refreshLiveData();
+    if (toastMsg) showToast(toastMsg);
+  }
+
   async function refreshLiveData() {
-    if (!DB.isSupabaseMode()) return;
+    if (!DB.isSupabaseMode()) { live.booting = false; live.loading = false; return; }
+    const seq = ++refreshSeq;
+    live.loading = true;
     try {
-      live.session = await DB.getSession();
+      const session = await DB.getSession();
+      if (seq !== refreshSeq) return;
+      live.session = session;
       if (!live.session) {
         live.orgs = [];
         live.activeOrgId = null;
-        render();
+        live.members = [];
         return;
       }
-      live.profile = await DB.getMyProfile();
-      live.orgs = await DB.listMyOrganizations();
+      const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
+      if (seq !== refreshSeq) return;
+      live.profile = profile;
+      live.orgs = orgs;
       if (live.orgs.length && !live.orgs.find((o) => o.id === live.activeOrgId)) {
         live.activeOrgId = live.orgs[0].id;
       }
@@ -1648,18 +1737,39 @@
           DB.loadWorkspaceSlice(live.activeOrgId),
           DB.listMembers(live.activeOrgId).catch(() => []),
         ]);
+        if (seq !== refreshSeq) return;
         live.slice = slice;
+        // Keep just-created rows visible even if a reload races the write,
+        // and preserve locally entered fields the server row came back without.
+        Object.entries(live.optimistic).forEach(([key, rows]) => {
+          if (!Array.isArray(live.slice[key])) return;
+          Object.values(rows).forEach(({ row, append }) => {
+            const idx = live.slice[key].findIndex((x) => x.id === row.id);
+            if (idx < 0) {
+              if (append) live.slice[key].push(row); else live.slice[key].unshift(row);
+            } else if (key === 'certificates' && !live.slice[key][idx].instructor_name && row.instructor_name) {
+              live.slice[key][idx] = Object.assign({}, live.slice[key][idx], { instructor_name: row.instructor_name });
+            }
+          });
+        });
         live.members = members;
+        if (!live.attendanceDateTouched && activeOrg()) {
+          live.attendanceDate = DB.dateInTimezone(activeOrg().timezone || DB.detectTimezone());
+        }
         const courses = getActiveCoursesList();
         if (courses.length && !courses.find((c) => c.id === ms().activeCourseId)) {
           ms().activeCourseId = courses[0].id;
           ms().activeLessonId = (courses[0].lessons[0] || {}).id || null;
         }
       }
-      render();
     } catch (err) {
-      showToast(err.message || 'Sync error');
-      render();
+      if (seq === refreshSeq) showToast(err.message || 'Sync error');
+    } finally {
+      if (seq === refreshSeq) {
+        live.loading = false;
+        live.booting = false;
+        render();
+      }
     }
   }
 
@@ -1746,6 +1856,8 @@
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
+      live.attendanceDateTouched = false;
+      live.attendanceContainerId = null;
       closeSidebar();
       await refreshLiveData();
     } else {
@@ -1757,7 +1869,8 @@
   document.getElementById('search-trigger').addEventListener('click', openCmdPalette);
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
-    live.session = null; live.orgs = []; live.activeOrgId = null;
+    live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
+    live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [] };
     showToast(t('signOut'));
     render();
   });
@@ -1875,9 +1988,8 @@
       const nextCompleted = !lesson.completed;
       if (isLiveAuthed()) {
         try {
-          await DB.setLessonProgress({ orgId: activeOrg().id, containerId: course.id, lessonId: lesson.id, completed: nextCompleted });
-          await refreshLiveData();
-          showToast(nextCompleted ? t('completed') : t('pending'));
+          const prog = await DB.setLessonProgress({ orgId: activeOrg().id, containerId: course.id, lessonId: lesson.id, completed: nextCompleted });
+          await refreshAfterCreate([['progress', prog]], nextCompleted ? t('completed') : t('pending'));
         } catch (err) {
           showToast(err.message);
         }
@@ -1915,8 +2027,11 @@
     if (delPostBtn && isLiveAuthed()) {
       try {
         await DB.deleteCommunityPost(delPostBtn.dataset.deletePost);
-        await refreshLiveData();
+        live.slice.community = live.slice.community.filter((p) => p.id !== delPostBtn.dataset.deletePost);
+        if (live.optimistic.community) delete live.optimistic.community[delPostBtn.dataset.deletePost];
+        render();
         showToast(t('postDeleted'));
+        await refreshLiveData();
       } catch (err) {
         showToast(err.message);
       }
@@ -1927,14 +2042,13 @@
     if (liveAttBtn && isLiveAuthed() && can.markAttendance()) {
       const [userId, st] = liveAttBtn.dataset.liveAtt.split(':');
       try {
-        await DB.markAttendance(activeOrg().id, {
+        const rec = await DB.markAttendance(activeOrg().id, {
           containerId: live.attendanceContainerId,
           userId,
           sessionDate: live.attendanceDate,
           status: st,
         });
-        await refreshLiveData();
-        showToast(st);
+        await refreshAfterCreate([['attendance', rec]], st);
       } catch (err) {
         showToast(err.message);
       }
@@ -1945,9 +2059,8 @@
     if (liveFeeBtn && isLiveAuthed() && can.manageFees()) {
       const [feeId, nextStatus] = liveFeeBtn.dataset.liveFee.split(':');
       try {
-        await DB.setFeeStatus(feeId, nextStatus);
-        await refreshLiveData();
-        showToast(nextStatus);
+        const fee = await DB.setFeeStatus(feeId, nextStatus);
+        await refreshAfterCreate([['fees', fee]], nextStatus);
       } catch (err) {
         showToast(err.message);
       }
@@ -1983,7 +2096,7 @@
       if (!can.issueCert()) return;
       const id = `PRM-2026-${Math.floor(1000 + Math.random() * 8999)}`;
       const course = getActiveCourse();
-      ms().data.certificates.unshift({ id, learner: window.PRISM_ROLES.find((r) => r.id === state.role).user, isMine: state.role === 'student', course: course ? course.title : 'Completion', issued: 'Dec 31, 2026', instructor: course ? course.instructor : 'Admin' });
+      ms().data.certificates.unshift({ id, learner: window.PRISM_ROLES.find((r) => r.id === state.role).user, isMine: state.role === 'student', course: course ? course.title : 'Completion', issued: new Date().toLocaleDateString(state.lang === 'ur' ? 'ur-PK' : 'en', { dateStyle: 'medium' }), instructor: course ? course.instructor : 'Admin' });
       showToast(id); renderMain(); saveState(); return;
     }
 
@@ -2056,7 +2169,9 @@
       live.attendanceContainerId = e.target.value;
       renderMain();
     } else if (e.target.id === 'att-date-input') {
-      live.attendanceDate = e.target.value || new Date().toISOString().slice(0, 10);
+      live.attendanceDateTouched = Boolean(e.target.value);
+      live.attendanceDate = e.target.value
+        || DB.dateInTimezone((activeOrg() && activeOrg().timezone) || DB.detectTimezone());
       renderMain();
     } else if (e.target.id === 'new-cert-member') {
       const opt = e.target.options[e.target.selectedIndex];
@@ -2115,7 +2230,7 @@
             email, password,
             fullName: document.getElementById('auth-name').value.trim(),
             locale: document.getElementById('auth-locale').value,
-            timezone: document.getElementById('auth-tz').value.trim() || 'UTC',
+            timezone: document.getElementById('auth-tz').value.trim() || DB.detectTimezone(),
           });
         } else {
           await DB.signIn({ email, password });
@@ -2136,14 +2251,16 @@
           name: document.getElementById('new-org-name').value.trim(),
           mode,
           country: document.getElementById('new-org-country').value.trim().toUpperCase(),
-          currency: document.getElementById('new-org-currency').value.trim().toUpperCase(),
-          timezone: document.getElementById('new-org-tz').value.trim() || 'UTC',
+          currency: DB.normalizeCurrency(document.getElementById('new-org-currency').value),
+          timezone: document.getElementById('new-org-tz').value.trim() || DB.detectTimezone(),
           defaultLocale: document.getElementById('new-org-locale').value,
           enabledModules: window.PRISM_MODES[mode].defaultModules,
         });
         live.activeOrgId = org.id;
+        live.attendanceDateTouched = false;
         e.target.reset();
         document.getElementById('org-modal').classList.remove('open');
+        showToast(org.name);
         await refreshLiveData();
         showToast(org.name);
       } catch (err) {
@@ -2174,7 +2291,8 @@
       if (!can.createCourse()) return;
       const title = document.getElementById('new-course-title').value.trim();
       const code = document.getElementById('new-course-code').value.trim();
-      const priceMinor = Number(document.getElementById('new-course-price').value || 0);
+      const priceCurrency = (isLiveAuthed() && activeOrg() && activeOrg().currency) || 'PKR';
+      const priceMinor = DB.majorToMinor(document.getElementById('new-course-price').value || 0, priceCurrency);
       if (isLiveAuthed() && activeOrg()) {
         try {
           const c = await DB.createContainer(activeOrg().id, {
@@ -2184,14 +2302,13 @@
             accent: document.getElementById('new-course-accent').value,
             description: document.getElementById('new-course-desc').value.trim(),
             priceMinor,
-            currency: activeOrg().currency,
+            currency: priceCurrency,
           });
-          await DB.createModule(activeOrg().id, c.id, 'Module 1', 0);
+          const firstModule = await DB.createModule(activeOrg().id, c.id, 'Module 1', 0);
           ms().activeCourseId = c.id;
           e.target.reset();
           document.getElementById('course-modal').classList.remove('open');
-          await refreshLiveData();
-          showToast(title);
+          await refreshAfterCreate([['containers', c], ['modules', firstModule, true]], `${t('createdToast')}: ${title}`);
         } catch (err) {
           showToast(err.message);
         }
@@ -2204,6 +2321,9 @@
         instructor: window.PRISM_ROLES.find((r) => r.id === state.role).user,
         cohort: document.getElementById('new-course-cohort').value.trim() || 'New Cohort',
         enrolled: 1,
+        priceMinor,
+        currency: priceCurrency,
+        modules: [],
         accent: document.getElementById('new-course-accent').value,
         description: document.getElementById('new-course-desc').value.trim() || 'Fresh curriculum ready to customize.',
         lessons: [{
@@ -2225,11 +2345,11 @@
       const course = getActiveCourse();
       if (!course) return;
       try {
-        await DB.createModule(activeOrg().id, course.id, document.getElementById('new-module-title').value.trim(), course.modules.length);
+        const modTitle = document.getElementById('new-module-title').value.trim();
+        const createdModule = await DB.createModule(activeOrg().id, course.id, modTitle, (course.modules || []).length);
         e.target.reset();
         document.getElementById('module-modal').classList.remove('open');
-        await refreshLiveData();
-        showToast(t('addModule'));
+        await refreshAfterCreate([['modules', createdModule, true]], `${t('createdToast')}: ${modTitle}`);
       } catch (err) {
         showToast(err.message);
       }
@@ -2254,11 +2374,12 @@
       if (isLiveAuthed() && activeOrg()) {
         try {
           let modId = document.getElementById('new-lesson-module').value;
+          let createdMod = null;
           if (!modId) {
             const firstMod = course.modules && course.modules[0];
             if (firstMod) modId = firstMod.id;
             else {
-              const createdMod = await DB.createModule(activeOrg().id, course.id, 'Module 1', 0);
+              createdMod = await DB.createModule(activeOrg().id, course.id, 'Module 1', 0);
               modId = createdMod.id;
             }
           }
@@ -2273,8 +2394,10 @@
           ms().activeLessonId = created.id;
           e.target.reset();
           document.getElementById('lesson-modal').classList.remove('open');
-          await refreshLiveData();
-          showToast(title);
+          await refreshAfterCreate(
+            createdMod ? [['modules', createdMod, true], ['lessons', created, true]] : [['lessons', created, true]],
+            `${t('createdToast')}: ${title}`
+          );
         } catch (err) {
           showToast(err.message);
         }
@@ -2356,17 +2479,17 @@
       if (!isLiveAuthed() || !activeOrg() || !can.grade()) return;
       try {
         const dueRaw = document.getElementById('new-assign-due').value;
-        await DB.createAssignment(activeOrg().id, {
+        const assignTitle = document.getElementById('new-assign-title').value.trim();
+        const createdAssign = await DB.createAssignment(activeOrg().id, {
           containerId: document.getElementById('new-assign-container').value,
-          title: document.getElementById('new-assign-title').value.trim(),
+          title: assignTitle,
           maxScore: Number(document.getElementById('new-assign-max').value || 100),
-          dueAt: dueRaw ? new Date(`${dueRaw}T23:59:59Z`).toISOString() : null,
+          dueAt: dueRaw ? DB.zonedDateTimeToUtcIso(dueRaw, '23:59:59', activeOrg().timezone || DB.detectTimezone()) : null,
           instructions: document.getElementById('new-assign-instructions').value.trim(),
         });
         e.target.reset();
         document.getElementById('assignment-modal').classList.remove('open');
-        await refreshLiveData();
-        showToast(t('createAssignmentTitle'));
+        await refreshAfterCreate([['assignments', createdAssign]], `${t('createdToast')}: ${assignTitle}`);
       } catch (err) {
         showToast(err.message);
       }
@@ -2379,9 +2502,8 @@
       try {
         const score = Number(document.getElementById('live-grade-score').value);
         const feedback = document.getElementById('live-grade-feedback').value.trim();
-        await DB.gradeSubmission(subId, { score, feedback });
-        await refreshLiveData();
-        showToast(`${t('graded')} (${score})`);
+        const graded = await DB.gradeSubmission(subId, { score, feedback });
+        await refreshAfterCreate([['submissions', graded]], `${t('graded')} (${score})`);
       } catch (err) {
         showToast(err.message);
       }
@@ -2392,12 +2514,11 @@
       if (!isLiveAuthed() || !activeOrg()) return;
       const assignId = e.target.dataset.assignId;
       try {
-        await DB.submitAssignment(activeOrg().id, {
+        const submitted = await DB.submitAssignment(activeOrg().id, {
           assignmentId: assignId,
           body: document.getElementById('live-student-work').value.trim(),
         });
-        await refreshLiveData();
-        showToast(t('submitWork'));
+        await refreshAfterCreate([['submissions', submitted]], t('submitWork'));
       } catch (err) {
         showToast(err.message);
       }
@@ -2407,18 +2528,20 @@
     if (e.target.id === 'fee-form') {
       if (!isLiveAuthed() || !activeOrg() || !can.manageFees()) return;
       try {
-        await DB.createFeeRecord(activeOrg().id, {
+        const feeCurrency = DB.normalizeCurrency(
+          document.getElementById('new-fee-currency').value || activeOrg().currency || 'PKR'
+        );
+        const createdFee = await DB.createFeeRecord(activeOrg().id, {
           userId: document.getElementById('new-fee-member').value,
           containerId: document.getElementById('new-fee-container').value || null,
           itemLabel: document.getElementById('new-fee-item').value.trim(),
-          amountMinor: Number(document.getElementById('new-fee-amount').value || 0),
-          currency: document.getElementById('new-fee-currency').value.trim().toUpperCase(),
+          amountMinor: DB.majorToMinor(document.getElementById('new-fee-amount').value || 0, feeCurrency),
+          currency: feeCurrency,
           method: document.getElementById('new-fee-method').value.trim() || 'manual',
         });
         e.target.reset();
         document.getElementById('fee-modal').classList.remove('open');
-        await refreshLiveData();
-        showToast(t('createFeeTitle'));
+        await refreshAfterCreate([['fees', createdFee]], `${t('createdToast')}: ${DB.formatMoney(createdFee.amount_minor, createdFee.currency, state.lang)}`);
       } catch (err) {
         showToast(err.message);
       }
@@ -2428,16 +2551,20 @@
     if (e.target.id === 'cert-form') {
       if (!isLiveAuthed() || !activeOrg() || !can.issueCert()) return;
       try {
+        const instructorName = document.getElementById('new-cert-instructor').value.trim();
         const cert = await DB.issueCertificate(activeOrg().id, {
           userId: document.getElementById('new-cert-member').value,
           holderName: document.getElementById('new-cert-holder').value.trim(),
           courseTitle: document.getElementById('new-cert-course').value.trim(),
-          instructorName: document.getElementById('new-cert-instructor').value.trim(),
+          instructorName,
+          timezone: activeOrg().timezone || DB.detectTimezone(),
         });
         e.target.reset();
         document.getElementById('cert-modal').classList.remove('open');
-        await refreshLiveData();
-        showToast(cert.verify_id);
+        await refreshAfterCreate(
+          [['certificates', Object.assign({}, cert, { instructor_name: cert.instructor_name || instructorName })]],
+          cert.verify_id
+        );
       } catch (err) {
         showToast(err.message);
       }
@@ -2447,15 +2574,14 @@
     if (e.target.id === 'post-form') {
       if (isLiveAuthed() && activeOrg()) {
         try {
-          await DB.createCommunityPost(activeOrg().id, {
+          const createdPost = await DB.createCommunityPost(activeOrg().id, {
             tag: document.getElementById('post-tag').value,
             title: document.getElementById('post-title').value.trim(),
             body: document.getElementById('post-body').value.trim(),
           });
           e.target.reset();
           state.communityFilter = 'All';
-          await refreshLiveData();
-          showToast(t('publishPost'));
+          await refreshAfterCreate([['community', createdPost]], t('publishPost'));
         } catch (err) {
           showToast(err.message);
         }
@@ -2479,6 +2605,10 @@
   }
   if (DB.isSupabaseMode()) {
     DB.onAuthStateChange(() => { refreshLiveData(); });
-    if (!urlVerifyId) refreshLiveData();
+    refreshLiveData();
+  } else {
+    live.booting = false;
+    live.loading = false;
+    render();
   }
 })();

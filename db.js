@@ -74,9 +74,28 @@
     return 2;
   }
 
-  /** Format integer minor units (e.g. 4900 + 'USD' => '$49.00', 1250000 + 'PKR' => 'PKR 12,500') */
-  function formatMoney(amountMinor, currency = 'USD', locale = 'en') {
-    const iso = String(currency || 'USD').toUpperCase();
+  function normalizeCurrency(currency) {
+    const iso = String(currency || '').trim().toUpperCase().slice(0, 3);
+    return /^[A-Z]{3}$/.test(iso) ? iso : 'PKR';
+  }
+
+  /** Convert a user-entered major-unit amount (e.g. 4900 PKR, 49.50 USD) to integer minor units. */
+  function majorToMinor(amountMajor, currency = 'PKR') {
+    const iso = normalizeCurrency(currency);
+    const major = Number(amountMajor);
+    if (!Number.isFinite(major)) return 0;
+    return Math.max(0, Math.round(major * Math.pow(10, minorUnitDigits(iso))));
+  }
+
+  function minorToMajor(amountMinor, currency = 'PKR') {
+    const iso = normalizeCurrency(currency);
+    const minor = Number(amountMinor);
+    return Number.isFinite(minor) ? minor / Math.pow(10, minorUnitDigits(iso)) : 0;
+  }
+
+  /** Format integer minor units (e.g. 490000 + 'PKR' => 'PKR 4,900', 4900 + 'USD' => '$49.00') */
+  function formatMoney(amountMinor, currency = 'PKR', locale = 'en') {
+    const iso = normalizeCurrency(currency);
     const digits = minorUnitDigits(iso);
     const intMinor = Number.isFinite(Number(amountMinor)) ? Math.round(Number(amountMinor)) : 0;
     const major = intMinor / Math.pow(10, digits);
@@ -105,6 +124,41 @@
     } catch (_) {
       return String(isoUtc);
     }
+  }
+
+  /** Calendar date (YYYY-MM-DD) for an instant in an IANA timezone — never the UTC date by accident. */
+  function dateInTimezone(timezone, date = new Date()) {
+    const tz = timezone || detectTimezone();
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+      }).formatToParts(date);
+      const get = (type) => (parts.find((p) => p.type === type) || {}).value || '';
+      return `${get('year')}-${get('month')}-${get('day')}`;
+    } catch (_) {
+      return dateInTimezone('UTC', date);
+    }
+  }
+
+  /** UTC ISO instant for a wall-clock date+time in an IANA timezone (e.g. assignment due end-of-day). */
+  function zonedDateTimeToUtcIso(dateStr, timeStr, timezone) {
+    const tz = timezone || detectTimezone();
+    const [y, mo, d] = String(dateStr).split('-').map(Number);
+    const [h, mi, s] = String(timeStr || '23:59:59').split(':').map(Number);
+    if (![y, mo, d].every(Number.isFinite)) return null;
+    let utc = Date.UTC(y, mo - 1, d, h || 0, mi || 0, s || 0);
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+        }).formatToParts(new Date(utc));
+        const get = (type) => Number((parts.find((p) => p.type === type) || {}).value || 0);
+        const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+        utc += Date.UTC(y, mo - 1, d, h || 0, mi || 0, s || 0) - asUtc;
+      }
+    } catch (_) { /* fall back to the naive UTC instant */ }
+    return new Date(utc).toISOString();
   }
 
   /** Detect user browser IANA timezone safely */
@@ -316,8 +370,8 @@
     const { data, error } = await client.rpc('create_organization_with_owner', {
       p_name: name,
       p_mode: mode,
-      p_country: String(country || 'US').toUpperCase(),
-      p_currency: String(currency || 'USD').toUpperCase(),
+      p_country: String(country || 'PK').toUpperCase(),
+      p_currency: normalizeCurrency(currency),
       p_timezone: timezone || detectTimezone(),
       p_default_locale: defaultLocale || 'en',
       p_enabled_modules: enabledModules || {},
@@ -426,7 +480,7 @@
         instructor_id: session ? session.user.id : null,
         published: true,
         price_minor: Number.isFinite(Number(payload.priceMinor)) ? Math.round(Number(payload.priceMinor)) : 0,
-        currency: String(payload.currency || 'USD').toUpperCase(),
+        currency: normalizeCurrency(payload.currency),
       })
       .select()
       .single();
@@ -591,7 +645,7 @@
   async function createFeeRecord(orgId, { userId, containerId = null, itemLabel, amountMinor, currency, method = 'manual', dueAt = null }) {
     if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
     const minor = Math.max(0, Math.round(Number(amountMinor) || 0));
-    const iso = String(currency || 'USD').trim().toUpperCase().slice(0, 3);
+    const iso = normalizeCurrency(currency);
     const { data, error } = await client
       .from('fee_records')
       .insert({
@@ -671,9 +725,9 @@
     return `https://nizamimughees313-dev.github.io/prism-lms/?verify=${id}`;
   }
 
-  async function issueCertificate(orgId, { userId, containerId = null, holderName, courseTitle, instructorName = '', verifyId = null }) {
+  async function issueCertificate(orgId, { userId, containerId = null, holderName, courseTitle, instructorName = '', verifyId = null, timezone = null }) {
     if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
-    const vid = verifyId || `PRM-${new Date().getUTCFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
+    const vid = verifyId || `PRM-${dateInTimezone(timezone || detectTimezone()).slice(0, 4)}-${Math.floor(100000 + Math.random() * 899999)}`;
     const { data, error } = await client
       .from('certificates')
       .insert({
@@ -722,6 +776,11 @@
     clearRuntimeConfig,
     mock,
     formatMoney,
+    majorToMinor,
+    minorToMajor,
+    normalizeCurrency,
+    dateInTimezone,
+    zonedDateTimeToUtcIso,
     formatUtcInTz,
     detectTimezone,
     normalizeVideoEmbedUrl,
