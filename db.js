@@ -376,14 +376,23 @@
 
   async function loadWorkspaceSlice(orgId) {
     if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
-    const [containersRes, modulesRes, lessonsRes, progressRes, enrollRes] = await Promise.all([
+    const [
+      containersRes, modulesRes, lessonsRes, progressRes, enrollRes,
+      assignRes, subRes, attRes, feeRes, certRes, postRes,
+    ] = await Promise.all([
       client.from('containers').select('*').eq('organization_id', orgId).order('created_at', { ascending: false }),
       client.from('modules').select('*').eq('organization_id', orgId).order('position', { ascending: true }),
       client.from('lessons').select('*').eq('organization_id', orgId).order('position', { ascending: true }),
       client.from('lesson_progress').select('*').eq('organization_id', orgId),
       client.from('enrollments').select('*').eq('organization_id', orgId),
+      client.from('assignments').select('*').eq('organization_id', orgId).order('created_at', { ascending: false }),
+      client.from('submissions').select('*').eq('organization_id', orgId).order('updated_at', { ascending: false }),
+      client.from('attendance_records').select('*').eq('organization_id', orgId).order('session_date', { ascending: false }),
+      client.from('fee_records').select('*').eq('organization_id', orgId).order('created_at', { ascending: false }),
+      client.from('certificates').select('*').eq('organization_id', orgId).order('issued_at', { ascending: false }),
+      client.from('community_posts').select('*').eq('organization_id', orgId).order('created_at', { ascending: false }),
     ]);
-    for (const r of [containersRes, modulesRes, lessonsRes, progressRes, enrollRes]) {
+    for (const r of [containersRes, modulesRes, lessonsRes, progressRes, enrollRes, assignRes, subRes, attRes, feeRes, certRes, postRes]) {
       if (r.error) throw r.error;
     }
     return {
@@ -392,6 +401,12 @@
       lessons: lessonsRes.data || [],
       progress: progressRes.data || [],
       enrollments: enrollRes.data || [],
+      assignments: assignRes.data || [],
+      submissions: subRes.data || [],
+      attendance: attRes.data || [],
+      fees: feeRes.data || [],
+      certificates: certRes.data || [],
+      community: postRes.data || [],
     };
   }
 
@@ -482,10 +497,203 @@
     return data;
   }
 
-  /* ---------------- Public Certificate Verification ---------------- */
+  /* ---------------- Phase 2B: Assignments & Submissions ---------------- */
+
+  async function createAssignment(orgId, { containerId, title, instructions = '', dueAt = null, maxScore = 100 }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    const { data, error } = await client
+      .from('assignments')
+      .insert({
+        organization_id: orgId,
+        container_id: containerId,
+        title: String(title).trim(),
+        instructions: String(instructions || '').trim(),
+        due_at: dueAt || null,
+        max_score: Math.max(1, Math.round(Number(maxScore) || 100)),
+        created_by: session ? session.user.id : null,
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function submitAssignment(orgId, { assignmentId, body }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { data, error } = await client
+      .from('submissions')
+      .upsert(
+        {
+          organization_id: orgId,
+          assignment_id: assignmentId,
+          user_id: session.user.id,
+          body: String(body || '').trim(),
+          status: 'submitted',
+          submitted_at: new Date().toISOString(),
+        },
+        { onConflict: 'assignment_id,user_id' }
+      )
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function gradeSubmission(submissionId, { score, feedback = '' }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    const { data, error } = await client
+      .from('submissions')
+      .update({
+        score: Math.max(0, Math.round(Number(score) || 0)),
+        feedback: String(feedback || '').trim(),
+        status: 'graded',
+        graded_by: session ? session.user.id : null,
+        graded_at: new Date().toISOString(),
+      })
+      .eq('id', submissionId)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  /* ---------------- Phase 2B: Attendance Register ---------------- */
+
+  async function markAttendance(orgId, { containerId, userId, sessionDate, status, note = '' }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    const { data, error } = await client
+      .from('attendance_records')
+      .upsert(
+        {
+          organization_id: orgId,
+          container_id: containerId,
+          user_id: userId,
+          session_date: sessionDate,
+          status,
+          note: String(note || '').trim(),
+          marked_by: session ? session.user.id : null,
+        },
+        { onConflict: 'container_id,user_id,session_date' }
+      )
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  /* ---------------- Phase 2B: Fees Ledger (Minor Units + ISO Currency) ---------------- */
+
+  async function createFeeRecord(orgId, { userId, containerId = null, itemLabel, amountMinor, currency, method = 'manual', dueAt = null }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const minor = Math.max(0, Math.round(Number(amountMinor) || 0));
+    const iso = String(currency || 'USD').trim().toUpperCase().slice(0, 3);
+    const { data, error } = await client
+      .from('fee_records')
+      .insert({
+        organization_id: orgId,
+        container_id: containerId || null,
+        user_id: userId,
+        item_label: String(itemLabel || '').trim(),
+        amount_minor: minor,
+        currency: iso,
+        method: String(method || 'manual').trim(),
+        provider: 'manual',
+        status: 'pending',
+        due_at: dueAt || null,
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function setFeeStatus(feeId, status) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    const isPaid = status === 'paid';
+    const { data, error } = await client
+      .from('fee_records')
+      .update({
+        status,
+        verified_by: isPaid && session ? session.user.id : null,
+        verified_at: isPaid ? new Date().toISOString() : null,
+      })
+      .eq('id', feeId)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  /* ---------------- Phase 2B: Community Feed ---------------- */
+
+  async function createCommunityPost(orgId, { title, body = '', tag = 'Discussion', containerId = null }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { data, error } = await client
+      .from('community_posts')
+      .insert({
+        organization_id: orgId,
+        container_id: containerId || null,
+        author_id: session.user.id,
+        tag: String(tag || 'Discussion').trim(),
+        title: String(title || '').trim(),
+        body: String(body || '').trim(),
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteCommunityPost(postId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { error } = await client
+      .from('community_posts')
+      .delete()
+      .eq('id', postId);
+    if (error) throw error;
+  }
+
+  /* ---------------- Phase 2B: Certificates & Public Verification ---------------- */
+
+  function buildVerifyUrl(verifyId) {
+    const id = encodeURIComponent(String(verifyId || '').trim());
+    if (typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)) {
+      return `${window.location.origin}${window.location.pathname}?verify=${id}`;
+    }
+    return `https://nizamimughees313-dev.github.io/prism-lms/?verify=${id}`;
+  }
+
+  async function issueCertificate(orgId, { userId, containerId = null, holderName, courseTitle, instructorName = '', verifyId = null }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const vid = verifyId || `PRM-${new Date().getUTCFullYear()}-${Math.floor(100000 + Math.random() * 899999)}`;
+    const { data, error } = await client
+      .from('certificates')
+      .insert({
+        organization_id: orgId,
+        container_id: containerId || null,
+        user_id: userId,
+        verify_id: vid,
+        holder_name: String(holderName || '').trim(),
+        course_title: String(courseTitle || '').trim(),
+        instructor_name: String(instructorName || '').trim(),
+        issued_at: new Date().toISOString(),
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
 
   async function verifyCertificate(verifyId) {
-    if (!client) return { mode: 'mock', found: false };
+    if (!client) return { mode: 'mock', found: false, record: null };
     const { data, error } = await client.rpc('verify_certificate', { p_verify_id: String(verifyId || '').trim() });
     if (error) throw error;
     return { mode: 'supabase', found: Boolean(data && data.length), record: data && data[0] ? data[0] : null };
@@ -536,6 +744,16 @@
     createModule,
     createLesson,
     setLessonProgress,
+    createAssignment,
+    submitAssignment,
+    gradeSubmission,
+    markAttendance,
+    createFeeRecord,
+    setFeeStatus,
+    createCommunityPost,
+    deleteCommunityPost,
+    buildVerifyUrl,
+    issueCertificate,
     verifyCertificate,
     exportMyData,
     requestDeleteMyData,

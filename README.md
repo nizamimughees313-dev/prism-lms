@@ -1,46 +1,54 @@
-# Prism — Universal Modular LMS (Phase 2A Foundation)
+# Prism — Universal Modular LMS (Phase 2B Live Modules)
 
 > *"One Platform. Every Way of Learning."*
 
-An adaptive, low-bandwidth, mobile-first Learning Management System (LMS) built with **zero-build vanilla HTML/CSS/JS** and a **Supabase (Postgres + Auth + RLS)** backend foundation — supporting **Schools/Colleges, Universities, Academies/Coaching Centers, Online Course Creators, Corporate Training Teams, and Independent Learners**.
+An adaptive, low-bandwidth, mobile-first Learning Management System (LMS) built with **zero-build vanilla HTML/CSS/JS** and a **Supabase (Postgres + Auth + RLS)** backend — supporting **Schools/Colleges, Universities, Academies/Coaching Centers, Online Course Creators, Corporate Training Teams, and Independent Learners**.
 
-## Phase 2A Status (Honest Breakdown)
+**Live site:** https://nizamimughees313-dev.github.io/prism-lms/ (`main` branch, GitHub Pages)
 
-### Live Supabase Verified (`21/21 PASSED`)
-Connected to live Supabase project (`rvnlvytuneosbmdhmwug`, public **anon** key only — never `service_role`) with [`supabase/schema.sql`](./supabase/schema.sql) and [`supabase/grant_fix.sql`](./supabase/grant_fix.sql) applied.
+## Phase 2B Status (Honest Breakdown)
 
-Executed [`supabase/verify_rls.mjs`](./supabase/verify_rls.mjs) (`--auto-signup` with temporary `Confirm email` OFF) against live Postgres:
-- **Vertical slice:** 4 users signed up & authenticated with live JWTs → Admin A created Org A (`200`) & Admin B created Org B (`200`) → Container (`201`), Module (`201`), Lesson with YouTube embed URL (`201`) → Invited Teacher A & Student A (`added`) → Student A saw only Org A (`rows=1`), completed lesson (`201`, `completed=true`), submitted assignment (`201`) → Teacher A read Student A's completed progress (`rows=1`) & graded submission (`200`, `score=94`).
-- **Cross-tenant denial (Org B → Org A):** `SELECT` returned `0` rows on `organizations`, `containers`, `lessons`, `lesson_progress`, `fee_records`, and `certificates`; `INSERT` into `containers` returned **`403`**.
-- **Student RBAC:** Self-grading blocked by trigger (`400`), `enabled_modules` update (`200`, `rows=0`), fee verification (`200`, `rows=0`), container creation (`403`).
-- **Teacher RBAC:** `enabled_modules` update (`200`, `rows=0`), `fee_records` read (`200`, `rows=0`).
-- **Public `anon` access:** Direct `SELECT` on `organizations` and `certificates` denied (**`401`**); `verify_certificate` RPC returned `200` with **`is_valid: true`** and **only** `["verify_id","holder_name","course_title","issued_at","is_valid"]`.
+### Wired to Live Supabase (when signed in; automatic Mock Mode fallback when signed out)
+Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero direct `localStorage` calls exist in [`app.js`](./app.js). All new labels have EN + Urdu (RTL) entries in [`data.js`](./data.js).
 
-> **Note:** After running the test script, turn **Confirm email** back **ON** in Supabase *Authentication → Providers → Email* and delete any temporary `prism.rls.*@gmail.com` test users if you want a clean Users table.
+1. **Auth, Workspaces & Core Slice (Phase 2A):** Email/password auth, create organization (6 presets), invite members by email, create containers/modules/lessons (YouTube/Vimeo embed URL only), student lesson completion progress.
+2. **Assignments + Fast Grader (`assignments`, `submissions`):** Teacher/admin creates assignment (`#assignment-modal`), student submits text work, teacher/admin grades with score & feedback, student sees grade; self-grading is blocked by Postgres trigger.
+3. **Attendance Register (`attendance_records`):** Teacher/admin marks `present`/`late`/`absent`/`excused` per container and date (upserted on `(container_id, user_id, session_date)`); students see read-only own attendance.
+4. **Fees Ledger (`fee_records`):** Admin/owner creates fee records (`#fee-modal`) in **integer minor units + ISO-4217 currency code** (never floats), verifies paid / marks pending; students see only their own records read-only; teachers cannot read fees.
+5. **Community Feed (`community_posts`):** Create, list (tag filter), and delete own posts (admin deletes any). Likes, replies, and XP leaderboard remain explicitly labeled as **Preview** (no backend columns in Phase 2B).
+6. **Certificates + Public `?verify=ID` View (`certificates` + `verify_certificate` RPC):** Issue certificates (`#cert-modal`), render real ISO QR SVGs pointing to `?verify=<ID>`, and verify publicly even while signed out via `verify_certificate(p_verify_id)` returning **only 5 fields**: `verify_id`, `holder_name`, `course_title`, `issued_at`, `is_valid`.
 
-### Live Catch Fixed During Phase 2A
-- Newer Supabase projects do not auto-grant table privileges to `authenticated` on SQL-created `public.*` tables, which caused an initial `403` (`42501 permission denied for table containers`). Fixed with explicit least-privilege grants (and full `anon` revoke) in both [`supabase/grant_fix.sql`](./supabase/grant_fix.sql) and [`supabase/schema.sql`](./supabase/schema.sql).
-- Rewrote [`supabase/verify_rls.mjs`](./supabase/verify_rls.mjs) using native Node `fetch` instead of the browser UMD bundle (`vendor/supabase.js`).
+### Verification Evidence (Separated Honestly by Environment)
+- **Live Supabase — `anon` security & RPC (re-verified in Phase 2B, Confirm email ON):**
+  - Direct `anon` `SELECT` returned **`401`** on all 8 checked tables: `organizations`, `containers`, `assignments`, `submissions`, `attendance_records`, `fee_records`, `community_posts`, `certificates`.
+  - Public `POST /rest/v1/rpc/verify_certificate` with `{"p_verify_id":"DOES-NOT-EXIST"}` returned **`200 []`**.
+- **Live Supabase — authenticated multi-user RLS (verified in Phase 2A while Confirm email was temporarily OFF):**
+  - `21/21 PASSED` via [`supabase/verify_rls.mjs`](./supabase/verify_rls.mjs) (`--auto-signup`): 4 users, 2 orgs, full vertical slice, cross-tenant Org B → Org A `SELECT=0` & `INSERT=403`, student/teacher RBAC denials, and `anon` `verify_certificate` returning exact 5 fields.
+  - Because **Confirm email is now back ON**, the 8 new Phase 2B assertions in [`supabase/verify_rls.mjs`](./supabase/verify_rls.mjs) (29 total) have **not** been re-run live with auto-created users. Run them with confirmed user env vars or temporarily toggle Confirm email OFF if you want a live 29/29 run.
+- **Local Docker Postgres 16 (Phase 2B schema + grants + RLS):**
+  - [`supabase/rls_test_local.sql`](./supabase/rls_test_local.sql): **`5/5 PASSED`**.
+  - Phase 2B SQL test (`attendance_records` mark/read/student-denied, `fee_records` admin verify paid, `community_posts` create/read/teacher-blocked-delete-student-post/student-delete-own, `anon` `verify_certificate` exact 5 fields): **`9/9 PASSED`**.
+- **Playwright Desktop (`1280×760`) & Mobile (`390×844`) E2E:**
+  - **`10/10 PASSED`**, zero console/page errors, `0` non-Supabase external requests.
+  - Verified live unauthenticated `?verify=DOES-NOT-EXIST` → Not Found card + `Back to Prism` clearing `?verify=`, stubbed valid 5-field cert card in EN (`1280px`) and Urdu RTL (`390px`), `PrismDB.buildVerifyUrl`, all 8 views at `390px` and `1280px` with zero overflow, mock community post persistence across reload, QR SVG rendering, and all 3 new modals translated in Urdu RTL.
 
-### Core Architecture
-- **Single Data Layer ([`db.js`](./db.js)):** All UI persistence routes through `window.PrismDB` — zero direct `localStorage` calls remain in [`app.js`](./app.js). Keeps an automatic offline Mock Mode fallback if Supabase keys are removed.
-- **Zero External Requests (Offline-Ready besides Supabase):** System font stack with Urdu/Arabic fallbacks; both [`vendor/qrcode.js`](./vendor/qrcode.js) and [`vendor/supabase.js`](./vendor/supabase.js) (`@supabase/supabase-js@2.49.1`) are bundled locally.
-- **Global-Ready:** `country` (ISO-2), `currency` (ISO-3), `timezone` (IANA), `default_locale`, **integer minor units + currency code** for money (explicit ISO-4217 exponents: `JPY` 0, `USD`/`PKR` 2, `KWD` 3), UTC `timestamptz` everywhere, `en` + `ur` (RTL) i18n dictionary, and regional payment/notification adapters (`regional_jazzcash`, `regional_easypaisa`, `regional_raast`, `regional_whatsapp`, `payments_mor`) behind module toggles.
-- **Security:** `db.js` explicitly blocks any `service_role` JWT pasted into frontend config.
+### Still Mock / Preview / Pending Manual Check
+- **Manual live 2-browser UI walkthrough pending:** With Confirm email ON, sign in across two real browser sessions on GitHub Pages to click through Assignments, Attendance, Fees, Community, and issuing/scanning a live Certificate.
+- **Still mock/preview:** AI Tutor (canned local replies), fallback video scrubber (when no YouTube/Vimeo embed URL is set — no video upload/hosting), Community likes/replies/XP leaderboard, Notes/Q&A, real payment gateways (global MoR or regional JazzCash/EasyPaisa/Raast), WhatsApp alerts, subdomains, and PWA.
 
-### Still Mock / Simulation in Phase 2A
-- **Frontend views still using mock data in live mode (clearly badged):** Fast Grader (`assignments`/`submissions` UI), Community Feed, Attendance Register, Fees Ledger, Certificates list UI, Notes/Q&A. *(Their Postgres tables and RLS policies are already deployed and tested via `verify_rls.mjs`.)*
-- **Not yet tested in two real browser windows:** Manual interactive walkthrough of signup → create org → invite student → complete lesson across two separate browser sessions with `Confirm email` ON.
-- **Simulations / out of scope for Phase 2A:** Video scrubber when no YouTube/Vimeo embed URL is set (no video upload/hosting), **AI Tutor (Preview)** local canned replies, certificate QR destination URL (`prism-lms.local/verify/...` has no live public verification web route yet), real payment gateways, WhatsApp alerts, subdomains, and PWA.
+## Core Architecture
+- **Single Data Layer ([`db.js`](./db.js)):** Unified Supabase + offline Mock Mode wrapper; blocks any `service_role` JWT in frontend config.
+- **Zero External Requests (besides Supabase):** System font stack with Urdu/Arabic fallbacks; [`vendor/qrcode.js`](./vendor/qrcode.js) and [`vendor/supabase.js`](./vendor/supabase.js) (`@supabase/supabase-js@2.49.1`) bundled locally.
+- **Global-Ready:** ISO-2 country, ISO-3 currency, IANA timezone, integer minor units with explicit ISO-4217 exponents (`JPY` 0, `USD`/`PKR` 2, `KWD` 3), UTC `timestamptz`, `en` + `ur` (RTL) i18n dictionary, regional providers behind module toggles.
 
 ## Project Structure
 ```text
 prism-lms/
-├── index.html                    # Shell, Auth/Org/Invite/Module modals (zero external CDNs)
+├── index.html                    # Shell + Auth/Org/Invite/Course/Module/Lesson/Assignment/Fee/Cert modals
 ├── styles.css                    # System font stack, Light/Dark, RTL, responsive 390px+
 ├── supabase-config.js            # Live project URL + public anon key (never service_role!)
-├── db.js                         # Unified PrismDB layer (Supabase + mock fallback)
-├── data.js                       # 6 modes, seed data, full EN/UR i18n dictionary
+├── db.js                         # Unified PrismDB layer (Phase 2A + 2B CRUD + mock fallback)
+├── data.js                       # 6 modes, seed data, EN/UR i18n dictionary
 ├── app.js                        # UI engine routed through PrismDB (no direct localStorage)
 ├── vendor/
 │   ├── qrcode.js                 # Local MIT qrcode-generator@1.4.4
@@ -49,7 +57,7 @@ prism-lms/
 │   ├── schema.sql                # 17 tables, triggers, RPCs, grants, strict RLS policies
 │   ├── grant_fix.sql             # Idempotent least-privilege grant patch
 │   ├── rls_test_local.sql        # Local Postgres 16 cross-tenant & RBAC test
-│   └── verify_rls.mjs            # Live Supabase 21-assertion test runner (native fetch)
+│   └── verify_rls.mjs            # 29-assertion Supabase RLS test runner (native fetch)
 ├── prism_lms_preview.html        # Single-file offline preview bundle
 ├── docs/
 │   └── lms_blueprint.md          # Competitor analysis & roadmap

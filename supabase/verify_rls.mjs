@@ -222,6 +222,49 @@ async function main() {
   const tFees = await req(`/rest/v1/fee_records?organization_id=eq.${orgAId}`, { token: teacherA.token });
   check('teacherA_blocked_read_fees', Array.isArray(tFees.data) && tFees.data.length === 0, `status=${tFees.status} rows=${Array.isArray(tFees.data) ? tFees.data.length : -1}`);
 
+  // 7b. Phase 2B: Attendance mark + Student read-only + Admin fee verify paid + Community create/delete-own
+  const today = new Date().toISOString().slice(0, 10);
+  const attMark = await req('/rest/v1/attendance_records?on_conflict=container_id,user_id,session_date', {
+    method: 'POST', token: teacherA.token, headers: { Prefer: 'return=representation,resolution=merge-duplicates' },
+    body: { organization_id: orgAId, container_id: containerAId, user_id: studentA.user.id, session_date: today, status: 'present', marked_by: teacherA.user.id },
+  });
+  check('teacherA_marks_attendance', attMark.ok && attMark.data?.[0]?.status === 'present', `status=${attMark.status} val=${attMark.data?.[0]?.status}`);
+
+  const stAttRead = await req(`/rest/v1/attendance_records?organization_id=eq.${orgAId}&user_id=eq.${studentA.user.id}`, { token: studentA.token });
+  check('studentA_reads_own_attendance', stAttRead.ok && stAttRead.data?.length === 1, `status=${stAttRead.status} rows=${stAttRead.data?.length}`);
+
+  const stAttWrite = await req('/rest/v1/attendance_records', {
+    method: 'POST', token: studentA.token,
+    body: { organization_id: orgAId, container_id: containerAId, user_id: studentA.user.id, session_date: today, status: 'excused' },
+  });
+  check('studentA_blocked_mark_attendance', !stAttWrite.ok, `status=${stAttWrite.status}`);
+
+  const adminFeePay = await req(`/rest/v1/fee_records?id=eq.${feeAId}`, {
+    method: 'PATCH', token: adminA.token, headers: { Prefer: 'return=representation' },
+    body: { status: 'paid', verified_by: adminA.user.id, verified_at: new Date().toISOString() },
+  });
+  check('adminA_verifies_fee_paid', adminFeePay.ok && adminFeePay.data?.[0]?.status === 'paid' && adminFeePay.data?.[0]?.amount_minor === 4900, `status=${adminFeePay.status} fee=${adminFeePay.data?.[0]?.status} minor=${adminFeePay.data?.[0]?.amount_minor}`);
+
+  const postCreate = await req('/rest/v1/community_posts', {
+    method: 'POST', token: studentA.token, headers: { Prefer: 'return=representation' },
+    body: { organization_id: orgAId, author_id: studentA.user.id, tag: 'Discussion', title: 'Hello Cohort', body: 'Testing persistence' },
+  });
+  const postId = postCreate.data?.[0]?.id;
+  check('studentA_creates_community_post', postCreate.ok && Boolean(postId), `status=${postCreate.status}`);
+
+  const postReadT = await req(`/rest/v1/community_posts?id=eq.${postId}`, { token: teacherA.token });
+  check('teacherA_reads_community_post', postReadT.ok && postReadT.data?.length === 1, `status=${postReadT.status} rows=${postReadT.data?.length}`);
+
+  const teacherDelOther = await req(`/rest/v1/community_posts?id=eq.${postId}`, {
+    method: 'DELETE', token: teacherA.token, headers: { Prefer: 'return=representation' },
+  });
+  check('teacherA_blocked_delete_student_post', Array.isArray(teacherDelOther.data) && teacherDelOther.data.length === 0, `status=${teacherDelOther.status} rows=${Array.isArray(teacherDelOther.data) ? teacherDelOther.data.length : -1}`);
+
+  const studentDelOwn = await req(`/rest/v1/community_posts?id=eq.${postId}`, {
+    method: 'DELETE', token: studentA.token, headers: { Prefer: 'return=representation' },
+  });
+  check('studentA_deletes_own_post', studentDelOwn.ok && studentDelOwn.data?.length === 1, `status=${studentDelOwn.status} rows=${studentDelOwn.data?.length}`);
+
   // 8. Cross-tenant denial checks: Admin B -> Org A
   const crossOrg = await req(`/rest/v1/organizations?id=eq.${orgAId}`, { token: adminB.token });
   const crossCont = await req(`/rest/v1/containers?organization_id=eq.${orgAId}`, { token: adminB.token });

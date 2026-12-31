@@ -68,13 +68,24 @@
   let cmdIndex = 0;
 
   /* Live Supabase session state (used only when DB.isSupabaseMode() is true) */
+  const urlVerifyId = new URLSearchParams(window.location.search).get('verify') || '';
   const live = {
     session: null,
     profile: null,
     orgs: [],
     activeOrgId: null,
     members: [],
-    slice: { containers: [], modules: [], lessons: [], progress: [], enrollments: [] },
+    slice: {
+      containers: [], modules: [], lessons: [], progress: [], enrollments: [],
+      assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [],
+    },
+    attendanceContainerId: null,
+    attendanceDate: new Date().toISOString().slice(0, 10),
+    selectedLiveAssignKey: null,
+    verifyQuery: urlVerifyId,
+    verifyResult: null,
+    verifyLoading: false,
+    publicVerifyOpen: Boolean(urlVerifyId),
     loading: false,
     authTab: 'signin',
     authError: '',
@@ -271,6 +282,50 @@
     set('btn-open-new-org', t('createOrgBtn'));
     set('btn-open-invite', t('inviteBtn'));
 
+    set('assignment-modal-title', t('createAssignmentTitle'));
+    set('lbl-a-title', t('titleField'));
+    set('lbl-a-container', t('containerField'));
+    set('lbl-a-max', t('maxScoreField'));
+    set('lbl-a-due', t('dueDateField'));
+    set('lbl-a-inst', t('instructionsField'));
+    set('btn-a-cancel', t('cancel'));
+    set('btn-a-submit', t('create'));
+
+    set('fee-modal-title', t('createFeeTitle'));
+    set('lbl-f-member', t('memberField'));
+    set('lbl-f-item', t('itemLabelField'));
+    set('lbl-f-amount', t('amountMinorField'));
+    set('lbl-f-currency', t('currencyField'));
+    set('lbl-f-method', t('methodField'));
+    set('lbl-f-container', t('containerField'));
+    set('btn-f-cancel', t('cancel'));
+    set('btn-f-submit', t('create'));
+
+    set('cert-modal-title', t('issueCertTitle'));
+    set('lbl-ct-member', t('memberField'));
+    set('lbl-ct-holder', t('holderNameField'));
+    set('lbl-ct-course', t('courseTitleField'));
+    set('lbl-ct-inst', t('instructorNameField'));
+    set('btn-ct-cancel', t('cancel'));
+    set('btn-ct-submit', t('create'));
+
+    const allCourses = getActiveCoursesList();
+    const courseOpts = allCourses.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('');
+    const aCont = document.getElementById('new-assign-container');
+    if (aCont) aCont.innerHTML = courseOpts;
+    const fCont = document.getElementById('new-fee-container');
+    if (fCont) fCont.innerHTML = `<option value="">${esc(t('optionalNone'))}</option>` + courseOpts;
+    const fCur = document.getElementById('new-fee-currency');
+    if (fCur && !fCur.value && activeOrg()) fCur.value = activeOrg().currency || 'USD';
+
+    const memberOpts = live.members.length
+      ? live.members.map((mb) => `<option value="${mb.user_id}" data-name="${esc(mb.full_name || mb.email)}">${esc(mb.full_name || mb.email)} (${esc(mb.role)})</option>`).join('')
+      : `<option value="">${esc(t('noStudentsInOrg'))}</option>`;
+    const fMem = document.getElementById('new-fee-member');
+    if (fMem) fMem.innerHTML = memberOpts;
+    const ctMem = document.getElementById('new-cert-member');
+    if (ctMem) ctMem.innerHTML = memberOpts;
+
     const orgModeSel = document.getElementById('new-org-mode');
     if (orgModeSel) {
       orgModeSel.innerHTML = Object.values(window.PRISM_MODES)
@@ -373,7 +428,9 @@
     ).join('');
 
     const pendingCount = isLiveAuthed()
-      ? 0
+      ? (role === 'student'
+        ? live.slice.assignments.filter((a) => !live.slice.submissions.find((s) => s.assignment_id === a.id && s.user_id === live.session.user.id)).length
+        : live.slice.submissions.filter((s) => s.status === 'submitted').length)
       : (role === 'student'
         ? m.data.assignments.filter((a) => a.isMine && a.status === 'pending').length
         : m.data.assignments.filter((a) => a.status === 'pending').length);
@@ -394,7 +451,7 @@
     document.getElementById('sidebar-nav').innerHTML = navItems
       .filter((n) => n.show)
       .map(
-        (n) => `<button type="button" class="nav-item ${state.view === n.id ? 'active' : ''}" data-view="${n.id}">
+        (n) => `<button type="button" class="nav-item ${!live.publicVerifyOpen && state.view === n.id ? 'active' : ''}" data-view="${n.id}">
           ${ICONS[n.id]}<span>${esc(n.label)}</span>
           ${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ''}
         </button>`
@@ -403,7 +460,7 @@
   }
 
   function renderRealQR(certId) {
-    const verifyUrl = `https://prism-lms.local/verify/${encodeURIComponent(certId)}`;
+    const verifyUrl = DB.buildVerifyUrl(certId);
     if (typeof window.qrcode === 'function') {
       const qr = window.qrcode(0, 'M');
       qr.addData(verifyUrl);
@@ -881,15 +938,174 @@
     `;
   }
 
+  function renderPublicVerify() {
+    const res = live.verifyResult;
+    const tz = (activeOrg() && activeOrg().timezone) || DB.detectTimezone();
+    let resultHtml = '';
+    if (live.verifyLoading) {
+      resultHtml = `<div class="card card-pad muted">${esc(t('verifyBtn'))}…</div>`;
+    } else if (res && res.found && res.record) {
+      const r = res.record;
+      resultHtml = `<article class="cert-card" style="max-width:560px;margin:0 auto">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px">
+          <span class="tag ${r.is_valid ? 'tag-success' : 'tag-danger'}">${esc(r.is_valid ? t('verifyValid') : t('verifyRevoked'))}</span>
+          <span class="mono small muted">${esc(t('verifyIdLabel'))}: ${esc(r.verify_id)}</span>
+        </div>
+        <div>
+          <div class="small muted">${esc(t('awardedTo'))}</div>
+          <h2 class="cert-title">${esc(r.holder_name)}</h2>
+          <div class="secondary mt-1">${esc(t('forCompleting'))} <strong>${esc(r.course_title)}</strong></div>
+        </div>
+        <div class="divider"></div>
+        <div class="row-between small muted" style="flex-wrap:wrap;gap:8px">
+          <span>${esc(t('issuedAtLabel'))}: <strong class="mono"><bdi dir="ltr">${esc(DB.formatUtcInTz(r.issued_at, tz, state.lang))}</bdi></strong></span>
+          <span>${esc(t('validityLabel'))}: <strong>${esc(r.is_valid ? t('verifyValid') : t('verifyRevoked'))}</strong></span>
+        </div>
+      </article>`;
+    } else if (live.verifyQuery) {
+      resultHtml = `<div class="card card-pad" style="max-width:560px;margin:0 auto;text-align:center">
+        <span class="tag tag-danger">${esc(t('verifyNotFound'))}</span>
+        <p class="small muted mt-2 mono">${esc(live.verifyQuery)}</p>
+      </div>`;
+    }
+
+    return `
+      <div style="max-width:600px;margin:20px auto" class="stack">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <h1 class="page-title">${esc(t('verifyPageTitle'))}</h1>
+            <p class="page-subtitle">${esc(t('verifyPageSub'))}</p>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-back-from-verify">${esc(t('backToPrism'))}</button>
+        </div>
+        <form id="verify-form" class="card card-pad row" style="gap:8px;flex-wrap:wrap">
+          <input id="verify-id-input" class="input mono" style="flex:1;min-width:180px" value="${esc(live.verifyQuery)}" placeholder="${esc(t('verifyInputPlaceholder'))}" required />
+          <button type="submit" class="btn btn-primary">${esc(t('verifyBtn'))}</button>
+        </form>
+        ${resultHtml}
+      </div>
+    `;
+  }
+
   function renderAssignments() {
     const tr = terms();
-    const m = ms();
     const isGrader = can.grade();
+
+    if (isLiveAuthed() && activeOrg()) {
+      const tz = activeOrg().timezone || 'UTC';
+      const memberMap = {};
+      live.members.forEach((mb) => { memberMap[mb.user_id] = mb.full_name || mb.email; });
+      const contMap = {};
+      live.slice.containers.forEach((c) => { contMap[c.id] = c.title; });
+      const myUid = live.session.user.id;
+
+      // Build unified row list
+      const rows = [];
+      live.slice.assignments.forEach((a) => {
+        if (isGrader) {
+          const subs = live.slice.submissions.filter((s) => s.assignment_id === a.id);
+          if (subs.length) {
+            subs.forEach((s) => {
+              rows.push({
+                key: `${a.id}:${s.id}`,
+                assignment: a,
+                submission: s,
+                studentName: memberMap[s.user_id] || s.user_id.slice(0, 8),
+                status: s.status,
+                score: s.score,
+              });
+            });
+          } else {
+            rows.push({
+              key: `${a.id}:none`,
+              assignment: a,
+              submission: null,
+              studentName: t('noSubmissionYet'),
+              status: 'pending',
+              score: null,
+            });
+          }
+        } else {
+          const mySub = live.slice.submissions.find((s) => s.assignment_id === a.id && s.user_id === myUid) || null;
+          rows.push({
+            key: `${a.id}:mine`,
+            assignment: a,
+            submission: mySub,
+            studentName: (live.profile && live.profile.full_name) || live.session.user.email,
+            status: mySub ? mySub.status : 'pending',
+            score: mySub ? mySub.score : null,
+          });
+        }
+      });
+
+      const selected = rows.find((r) => r.key === live.selectedLiveAssignKey) || rows[0] || null;
+      if (selected) live.selectedLiveAssignKey = selected.key;
+
+      return `
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">${esc(tr.assignments)} ${isGrader ? '· Fast Grader' : ''} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1>
+            <p class="page-subtitle">${esc(isGrader ? t('fastGraderSub') : t('studentAssignSub'))}</p>
+          </div>
+          ${isGrader ? `<div class="header-actions"><button type="button" class="btn btn-primary" data-open-modal="assignment-modal">${esc(t('newAssignmentBtn'))}</button></div>` : ''}
+        </div>
+        ${!rows.length ? `<div class="card card-pad muted">${esc(isGrader ? t('noContainersYet') : t('allCaughtUp'))}</div>` : `
+        <div class="section-grid">
+          <div class="card" style="overflow:hidden">
+            <div class="swipe-hint">${esc(t('swipeHint'))}</div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>${esc(tr.assignment)}</th><th>${esc(tr.student)}</th><th>${esc(t('status'))}</th><th>${esc(t('score'))}</th></tr></thead>
+                <tbody>
+                  ${rows.map((r) => `<tr style="cursor:pointer;background:${selected && selected.key === r.key ? 'var(--primary-soft)' : ''}" data-select-live-assign="${esc(r.key)}">
+                    <td>
+                      <div style="font-weight:600">${esc(r.assignment.title)}</div>
+                      <div class="small muted">${esc(contMap[r.assignment.container_id] || '')}${r.assignment.due_at ? ` · ${esc(t('due'))} ${esc(DB.formatUtcInTz(r.assignment.due_at, tz, state.lang))}` : ''}</div>
+                    </td>
+                    <td>${esc(r.studentName)}</td>
+                    <td><span class="tag ${r.status === 'graded' ? 'tag-success' : 'tag-amber'}">${esc(r.status === 'graded' ? t('graded') : r.status === 'submitted' ? t('submitted') : t('pending'))}</span></td>
+                    <td class="mono">${r.score !== null && r.score !== undefined ? `${r.score}/${r.assignment.max_score}` : '—'}</td>
+                  </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          ${selected ? `<div class="card card-pad stack">
+            <div class="row-between" style="flex-wrap:wrap;gap:6px">
+              <div><div class="small muted">${esc(selected.studentName)}</div><h2 style="margin:2px 0 0;font-size:16px">${esc(selected.assignment.title)}</h2></div>
+              <span class="tag ${selected.status === 'graded' ? 'tag-success' : 'tag-amber'}">${esc(selected.status === 'graded' ? t('graded') : selected.status === 'submitted' ? t('submitted') : t('pending'))}</span>
+            </div>
+            ${selected.assignment.instructions ? `<div class="small secondary">${esc(selected.assignment.instructions)}</div>` : ''}
+            <div style="padding:12px;border-radius:8px;background:var(--bg-subtle);font-size:13px">${selected.submission ? esc(selected.submission.body) : `<span class="muted">${esc(t('noSubmissionYet'))}</span>`}</div>
+            ${isGrader ? (selected.submission ? `
+              <form id="live-grade-form" class="stack" data-sub-id="${esc(selected.submission.id)}">
+                <div><label class="field-label" for="live-grade-score">${esc(t('scoreOutOf'))} (max ${selected.assignment.max_score})</label><input id="live-grade-score" type="number" min="0" max="${selected.assignment.max_score}" class="input mono" value="${selected.submission.score ?? 90}" required /></div>
+                <div><label class="field-label" for="live-grade-feedback">${esc(t('inlineFeedback'))}</label><textarea id="live-grade-feedback" class="textarea">${esc(selected.submission.feedback || '')}</textarea></div>
+                <button type="submit" class="btn btn-primary">${esc(t('saveGradeNext'))}</button>
+              </form>
+            ` : `<div class="small muted">${esc(t('noSubmissionYet'))}</div>`) : selected.status === 'graded' ? `
+              <div style="padding:12px;border-radius:8px;background:var(--success-soft);color:var(--success);font-size:13px">
+                <strong>${esc(t('score'))}: ${selected.submission.score}/${selected.assignment.max_score}</strong>
+                <div style="margin-top:4px;color:var(--text)">${esc(selected.submission.feedback || '')}</div>
+              </div>
+            ` : `
+              <form id="live-student-submit-form" class="stack" data-assign-id="${esc(selected.assignment.id)}">
+                <label class="field-label" for="live-student-work">${esc(t('submitWork'))}</label>
+                <textarea id="live-student-work" class="textarea" placeholder="${esc(t('turnInPlaceholder'))}" required>${esc(selected.submission ? selected.submission.body : '')}</textarea>
+                <button type="submit" class="btn btn-primary">${esc(t('submitWork'))}</button>
+              </form>
+            `}
+          </div>` : ''}
+        </div>`}
+      `;
+    }
+
+    // Mock fallback (signed out)
+    const m = ms();
     const list = isGrader ? m.data.assignments : m.data.assignments.filter((a) => a.isMine);
     const selected = list.find((a) => a.id === m.selectedAssignmentId) || list[0];
 
     return `
-      ${mockBannerIfLive()}
       <div class="page-header">
         <div>
           <h1 class="page-title">${esc(tr.assignments)} ${isGrader ? '· Fast Grader' : ''}</h1>
@@ -944,29 +1160,86 @@
   }
 
   function renderCommunity() {
-    const m = ms();
-    const tags = ['All', 'Announcement', 'Showcase', 'Resource'];
-    const tagLabel = (tg) => tg === 'All' ? t('all') : tg === 'Announcement' ? t('announcement') : tg === 'Showcase' ? t('showcase') : t('resource');
-    const posts = m.data.community.filter((p) => state.communityFilter === 'All' || p.tag === state.communityFilter);
+    const tags = ['All', 'Announcement', 'Showcase', 'Resource', 'Discussion'];
+    const tagLabel = (tg) => tg === 'All' ? t('all') : tg === 'Announcement' ? t('announcement') : tg === 'Showcase' ? t('showcase') : tg === 'Resource' ? t('resource') : t('discussion');
 
+    if (isLiveAuthed() && activeOrg()) {
+      const tz = activeOrg().timezone || 'UTC';
+      const myUid = live.session.user.id;
+      const isAdmin = can.manageSettings();
+      const memberMap = {};
+      live.members.forEach((mb) => { memberMap[mb.user_id] = mb; });
+      const posts = live.slice.community.filter((p) => state.communityFilter === 'All' || p.tag === state.communityFilter);
+
+      return `
+        <div class="page-header"><div><h1 class="page-title">${esc(t('communityTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(t('communitySub'))}</p></div></div>
+        <div class="mock-banner">${esc(t('likesMockNote'))}</div>
+        <div class="section-grid">
+          <div class="stack">
+            <form id="post-form" class="card card-pad stack">
+              <div class="form-grid">
+                <input id="post-title" class="input" required placeholder="${esc(t('postHeadlinePlaceholder'))}" />
+                <select id="post-tag" class="select">
+                  <option value="Discussion">${esc(t('discussion'))}</option>
+                  <option value="Showcase">${esc(t('showcase'))}</option>
+                  <option value="Announcement">${esc(t('announcement'))}</option>
+                  <option value="Resource">${esc(t('resource'))}</option>
+                </select>
+              </div>
+              <textarea id="post-body" class="textarea" required placeholder="${esc(t('postDetailsPlaceholder'))}"></textarea>
+              <div class="row-between" style="flex-wrap:wrap">
+                <div class="row" style="flex-wrap:wrap;gap:6px">
+                  ${tags.map((tg) => `<button type="button" class="mode-chip ${state.communityFilter === tg ? 'active' : ''}" data-community-filter="${tg}">${esc(tagLabel(tg))}</button>`).join('')}
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">${esc(t('publishPost'))}</button>
+              </div>
+            </form>
+            ${posts.length ? posts.map((p) => {
+              const author = memberMap[p.author_id];
+              const authorName = author ? (author.full_name || author.email) : p.author_id.slice(0, 8);
+              const initials = String(authorName).split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+              const canDel = p.author_id === myUid || isAdmin;
+              return `<article class="card card-pad stack" style="gap:8px">
+                <div class="row-between" style="flex-wrap:wrap;gap:6px">
+                  <div class="row" style="gap:9px"><span class="avatar teal">${esc(initials)}</span><div><div style="font-weight:600;font-size:13px">${esc(authorName)} ${author ? `<span class="small muted">· ${esc(author.role)}</span>` : ''}</div><div class="small muted mono"><bdi dir="ltr">${esc(DB.formatUtcInTz(p.created_at, tz, state.lang))}</bdi></div></div></div>
+                  <div class="row" style="gap:6px">
+                    <span class="tag ${p.tag === 'Announcement' ? 'tag-amber' : p.tag === 'Showcase' ? 'tag-teal' : 'tag-cobalt'}">${esc(tagLabel(p.tag))}</span>
+                    ${canDel ? `<button type="button" class="btn btn-danger btn-sm" data-delete-post="${esc(p.id)}">${esc(t('deletePost'))}</button>` : ''}
+                  </div>
+                </div>
+                <h3 style="margin:0;font-size:15.5px">${esc(p.title)}</h3>
+                <p style="margin:0;font-size:13px;color:var(--text-secondary)">${esc(p.body)}</p>
+              </article>`;
+            }).join('') : `<div class="card card-pad muted">${esc(t('noMatches'))}</div>`}
+          </div>
+          <div class="card card-pad stack">
+            <div class="section-heading" style="margin-bottom:4px"><h2>${esc(t('leaderboardTitle'))}</h2><span class="tag tag-amber">${esc(t('previewTag'))}</span></div>
+            <div class="small muted">${esc(t('likesMockNote'))}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    // Mock fallback
+    const m = ms();
+    const posts = m.data.community.filter((p) => state.communityFilter === 'All' || p.tag === state.communityFilter);
     return `
-      ${mockBannerIfLive()}
       <div class="page-header"><div><h1 class="page-title">${esc(t('communityTitle'))}</h1><p class="page-subtitle">${esc(t('communitySub'))}</p></div></div>
       <div class="section-grid">
         <div class="stack">
           <form id="post-form" class="card card-pad stack">
             <div class="form-grid">
-              <input id="post-title" class="input" required placeholder="Headline…" />
+              <input id="post-title" class="input" required placeholder="${esc(t('postHeadlinePlaceholder'))}" />
               <select id="post-tag" class="select">
                 <option value="Showcase">${esc(t('showcase'))}</option>
                 <option value="Announcement">${esc(t('announcement'))}</option>
                 <option value="Resource">${esc(t('resource'))}</option>
               </select>
             </div>
-            <textarea id="post-body" class="textarea" required placeholder="Details…"></textarea>
+            <textarea id="post-body" class="textarea" required placeholder="${esc(t('postDetailsPlaceholder'))}"></textarea>
             <div class="row-between" style="flex-wrap:wrap">
               <div class="row" style="flex-wrap:wrap;gap:6px">
-                ${tags.map((tg) => `<button type="button" class="mode-chip ${state.communityFilter === tg ? 'active' : ''}" data-community-filter="${tg}">${esc(tagLabel(tg))}</button>`).join('')}
+                ${tags.slice(0, 4).map((tg) => `<button type="button" class="mode-chip ${state.communityFilter === tg ? 'active' : ''}" data-community-filter="${tg}">${esc(tagLabel(tg))}</button>`).join('')}
               </div>
               <button type="submit" class="btn btn-primary btn-sm">${esc(t('publishPost'))}</button>
             </div>
@@ -994,16 +1267,94 @@
 
   function renderAttendance() {
     const tr = terms();
-    const m = ms();
     const canMark = can.markAttendance();
+    const stLabel = (st) => st === 'present' ? t('present') : st === 'late' ? t('late') : st === 'excused' ? t('excused') : t('absent');
+
+    if (isLiveAuthed() && activeOrg()) {
+      const containers = live.slice.containers;
+      if (!live.attendanceContainerId && containers.length) live.attendanceContainerId = containers[0].id;
+      const cid = live.attendanceContainerId;
+      const dateStr = live.attendanceDate;
+      const contMap = {};
+      containers.forEach((c) => { contMap[c.id] = c.title; });
+
+      if (canMark) {
+        const students = live.members.filter((mb) => mb.role === 'student');
+        const records = live.slice.attendance.filter((r) => r.container_id === cid && r.session_date === dateStr);
+        const recByUser = {};
+        records.forEach((r) => { recByUser[r.user_id] = r; });
+        const present = records.filter((r) => r.status === 'present').length;
+        const late = records.filter((r) => r.status === 'late').length;
+        const absent = records.filter((r) => r.status === 'absent').length;
+
+        return `
+          <div class="page-header">
+            <div><h1 class="page-title">${esc(t('attendanceTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(t('attendanceSub'))}</p></div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <select id="att-container-select" class="select" style="width:auto;min-width:160px">
+                ${containers.map((c) => `<option value="${c.id}" ${c.id === cid ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
+              </select>
+              <input id="att-date-input" class="input mono" type="date" style="width:auto" value="${esc(dateStr)}" />
+            </div>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:14px">
+            <span class="tag tag-success">${esc(t('present'))}: ${present}</span>
+            <span class="tag tag-amber">${esc(t('late'))}: ${late}</span>
+            <span class="tag tag-danger">${esc(t('absent'))}: ${absent}</span>
+          </div>
+          ${!containers.length ? `<div class="card card-pad muted">${esc(t('noContainersYet'))}</div>`
+            : !students.length ? `<div class="card card-pad muted">${esc(t('noStudentsInOrg'))}</div>`
+            : `<div class="card" style="overflow:hidden">
+              <div class="swipe-hint">${esc(t('swipeHint'))}</div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>${esc(tr.student)}</th><th>${esc(t('emailField'))}</th><th>${esc(t('todayStatus'))}</th></tr></thead>
+                  <tbody>
+                    ${students.map((st) => {
+                      const rec = recByUser[st.user_id];
+                      const cur = rec ? rec.status : '';
+                      return `<tr>
+                        <td style="font-weight:600">${esc(st.full_name || st.email)}</td>
+                        <td class="small muted">${esc(st.email)}</td>
+                        <td><div class="row" style="gap:5px;flex-wrap:wrap">${['present', 'late', 'absent', 'excused'].map((s) => `<button type="button" class="btn btn-sm ${cur === s ? 'btn-primary' : 'btn-secondary'}" data-live-att="${esc(st.user_id)}:${s}">${esc(stLabel(s))}</button>`).join('')}</div></td>
+                      </tr>`;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`}
+        `;
+      }
+
+      // Student read-only own attendance
+      const mine = live.slice.attendance.filter((r) => r.user_id === live.session.user.id);
+      return `
+        <div class="page-header"><div><h1 class="page-title">${esc(t('attendanceTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(t('studentAttendanceSub'))}</p></div></div>
+        <div class="card" style="overflow:hidden">
+          <div class="swipe-hint">${esc(t('swipeHint'))}</div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>${esc(t('sessionDateField'))}</th><th>${esc(t('containerField'))}</th><th>${esc(t('status'))}</th></tr></thead>
+              <tbody>
+                ${mine.length ? mine.map((r) => `<tr>
+                  <td class="mono">${esc(r.session_date)}</td>
+                  <td>${esc(contMap[r.container_id] || '')}</td>
+                  <td><span class="tag ${r.status === 'present' ? 'tag-success' : r.status === 'late' ? 'tag-amber' : 'tag-danger'}">${esc(stLabel(r.status))}</span></td>
+                </tr>`).join('') : `<tr><td colspan="3" class="muted">${esc(t('noMatches'))}</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    // Mock fallback
+    const m = ms();
     const list = canMark ? m.data.attendance : m.data.attendance.filter((s) => s.isMine);
     const present = list.filter((s) => s.status === 'present').length;
     const late = list.filter((s) => s.status === 'late').length;
     const absent = list.filter((s) => s.status === 'absent').length;
-    const stLabel = (st) => st === 'present' ? t('present') : st === 'late' ? t('late') : t('absent');
-
     return `
-      ${mockBannerIfLive()}
       <div class="page-header">
         <div><h1 class="page-title">${esc(t('attendanceTitle'))}</h1><p class="page-subtitle">${esc(canMark ? t('attendanceSub') : t('studentAttendanceSub'))}</p></div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -1032,18 +1383,56 @@
   function renderFees() {
     if (!can.viewFees()) return renderRestricted();
     const tr = terms();
-    const m = ms();
     const isAdmin = can.manageFees();
+
+    if (isLiveAuthed() && activeOrg()) {
+      const tz = activeOrg().timezone || 'UTC';
+      const orgCurrency = activeOrg().currency || 'USD';
+      const memberMap = {};
+      live.members.forEach((mb) => { memberMap[mb.user_id] = mb.full_name || mb.email; });
+      const list = isAdmin ? live.slice.fees : live.slice.fees.filter((f) => f.user_id === live.session.user.id);
+      const collectedMinor = list.filter((f) => f.status === 'paid' && f.currency === orgCurrency).reduce((s, f) => s + f.amount_minor, 0);
+      const pendingMinor = list.filter((f) => f.status === 'pending' && f.currency === orgCurrency).reduce((s, f) => s + f.amount_minor, 0);
+
+      return `
+        <div class="page-header">
+          <div><h1 class="page-title">${esc(t('feesTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(isAdmin ? t('feesSub') : t('studentFeesSub'))}</p></div>
+          ${isAdmin ? `<div class="header-actions"><button type="button" class="btn btn-primary" data-open-modal="fee-modal">${esc(t('newFeeBtn'))}</button></div>` : ''}
+        </div>
+        <section class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+          <div class="card kpi-card"><div class="kpi-top">${esc(t('collected'))} (${esc(orgCurrency)})</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(collectedMinor, orgCurrency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('verifiedReceipts'))}</div></div>
+          <div class="card kpi-card"><div class="kpi-top">${esc(t('pendingTotal'))} (${esc(orgCurrency)})</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(pendingMinor, orgCurrency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('awaitingConfirm'))}</div></div>
+          <div class="card kpi-card"><div class="kpi-top">${esc(t('totalRecords'))}</div><div class="kpi-value">${list.length}</div><div class="kpi-meta">${esc(tr.students)}</div></div>
+        </section>
+        <div class="card" style="overflow:hidden">
+          <div class="swipe-hint">${esc(t('swipeHint'))}</div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>${esc(tr.student)}</th><th>${esc(t('itemCol'))}</th><th>${esc(t('methodCol'))}</th><th>${esc(t('amountCol'))}</th><th>${esc(t('status'))}</th><th>${esc(t('actionCol'))}</th></tr></thead>
+              <tbody>
+                ${list.length ? list.map((f) => `<tr>
+                  <td style="font-weight:600">${esc(memberMap[f.user_id] || f.user_id.slice(0, 8))}</td>
+                  <td>${esc(f.item_label)}<div class="small muted mono"><bdi dir="ltr">${esc(DB.formatUtcInTz(f.created_at, tz, state.lang))}</bdi></div></td>
+                  <td><span class="tag">${esc(f.method)}</span></td>
+                  <td class="mono"><bdi dir="ltr">${esc(DB.formatMoney(f.amount_minor, f.currency, state.lang))}</bdi></td>
+                  <td><span class="tag ${f.status === 'paid' ? 'tag-success' : 'tag-amber'}">${esc(f.status === 'paid' ? t('paid') : t('pending'))}</span></td>
+                  <td>${isAdmin ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-live-fee="${esc(f.id)}:${f.status === 'paid' ? 'pending' : 'paid'}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>` : `<span class="small muted">${esc(t('readOnly'))}</span>`}</td>
+                </tr>`).join('') : `<tr><td colspan="6" class="muted">${esc(t('noMatches'))}</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    // Mock fallback
+    const m = ms();
     const list = isAdmin ? m.data.fees : m.data.fees.filter((f) => f.isMine);
-    const currency = (isLiveAuthed() && activeOrg()) ? activeOrg().currency : 'PKR';
+    const currency = 'PKR';
     const collectedMinor = list.filter((f) => f.status === 'paid').reduce((s, f) => s + (f.amount * 100), 0);
     const pendingMinor = list.filter((f) => f.status === 'pending').reduce((s, f) => s + (f.amount * 100), 0);
-
     return `
-      ${mockBannerIfLive()}
-      <div class="page-header">
-        <div><h1 class="page-title">${esc(t('feesTitle'))}</h1><p class="page-subtitle">${esc(isAdmin ? t('feesSub') : t('studentFeesSub'))}</p></div>
-      </div>
+      <div class="page-header"><div><h1 class="page-title">${esc(t('feesTitle'))}</h1><p class="page-subtitle">${esc(isAdmin ? t('feesSub') : t('studentFeesSub'))}</p></div></div>
       <section class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
         <div class="card kpi-card"><div class="kpi-top">${esc(t('collected'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(collectedMinor, currency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('verifiedReceipts'))}</div></div>
         <div class="card kpi-card"><div class="kpi-top">${esc(t('pendingTotal'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(pendingMinor, currency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('awaitingConfirm'))}</div></div>
@@ -1071,15 +1460,48 @@
   }
 
   function renderCertificates() {
+    if (isLiveAuthed() && activeOrg()) {
+      const tz = activeOrg().timezone || 'UTC';
+      const list = effectiveRole() === 'student'
+        ? live.slice.certificates.filter((c) => c.user_id === live.session.user.id)
+        : live.slice.certificates;
+      return `
+        <div class="page-header">
+          <div><h1 class="page-title">${esc(t('certTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(t('certSub'))}</p></div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" data-open-verify="">${esc(t('openVerifyLink'))}</button>
+            ${can.issueCert() ? `<button type="button" class="btn btn-primary" data-open-modal="cert-modal">+ ${esc(t('issueCertTitle'))}</button>` : ''}
+          </div>
+        </div>
+        ${!list.length ? `<div class="card card-pad muted">${esc(t('noMatches'))}</div>` : `
+        <div class="course-grid">
+          ${list.map((cert) => {
+            const qr = renderRealQR(cert.verify_id);
+            return `<article class="cert-card">
+              <div class="cert-top">
+                <div><div class="tag ${cert.revoked_at ? 'tag-danger' : 'tag-success'}">${esc(cert.revoked_at ? t('verifyRevoked') : t('liveVerifyBadge'))}</div><div class="small muted mt-1">${esc(activeOrg().name)}</div></div>
+                <div style="text-align:center"><div class="qr-box" title="${esc(qr.url)}">${qr.svg}</div><div class="small muted" style="font-size:10.5px;margin-top:3px"><button type="button" class="btn btn-secondary btn-sm" style="margin-top:3px" data-open-verify="${esc(cert.verify_id)}">${esc(t('openVerifyLink'))}</button></div></div>
+              </div>
+              <div><div class="small muted">${esc(t('awardedTo'))}</div><h2 class="cert-title">${esc(cert.holder_name)}</h2><div class="secondary mt-1">${esc(t('forCompleting'))} <strong>${esc(cert.course_title)}</strong></div></div>
+              <div class="divider"></div>
+              <div class="row-between small muted" style="flex-wrap:wrap;gap:6px"><span>${esc(t('instructorLabel'))}: <strong>${esc(cert.instructor_name || '—')}</strong></span><span class="mono"><bdi dir="ltr">${esc(cert.verify_id)} · ${esc(DB.formatUtcInTz(cert.issued_at, tz, state.lang))}</bdi></span></div>
+            </article>`;
+          }).join('')}
+        </div>`}
+      `;
+    }
+
+    // Mock fallback
     const mc = modeCfg();
     const m = ms();
     const list = effectiveRole() === 'student' ? m.data.certificates.filter((c) => c.isMine) : m.data.certificates;
-
     return `
-      ${mockBannerIfLive()}
       <div class="page-header">
         <div><h1 class="page-title">${esc(t('certTitle'))}</h1><p class="page-subtitle">${esc(t('certSub'))}</p></div>
-        ${can.issueCert() ? `<button type="button" class="btn btn-primary" id="issue-cert-btn">${esc(t('issueCert'))}</button>` : ''}
+        <div class="header-actions">
+          <button type="button" class="btn btn-secondary" data-open-verify="">${esc(t('openVerifyLink'))}</button>
+          ${can.issueCert() ? `<button type="button" class="btn btn-primary" id="issue-cert-btn">${esc(t('issueCert'))}</button>` : ''}
+        </div>
       </div>
       ${!list.length ? `<div class="card card-pad muted">${esc(t('noMatches'))}</div>` : `
       <div class="course-grid">
@@ -1087,7 +1509,7 @@
           const qr = renderRealQR(cert.id);
           return `<article class="cert-card">
             <div class="cert-top">
-              <div><div class="tag tag-teal">${esc(t('prismVerified'))}</div><div class="small muted mt-1">${esc(isLiveAuthed() && activeOrg() ? activeOrg().name : (state.lang === 'ur' ? mc.urduOrg : mc.orgName))}</div></div>
+              <div><div class="tag tag-teal">${esc(t('prismVerified'))}</div><div class="small muted mt-1">${esc(state.lang === 'ur' ? mc.urduOrg : mc.orgName)}</div></div>
               <div style="text-align:center"><div class="qr-box" title="${esc(qr.url)}">${qr.svg}</div><div class="small muted" style="font-size:10.5px;margin-top:3px">${esc(t('scanLabel'))}</div></div>
             </div>
             <div><div class="small muted">${esc(t('awardedTo'))}</div><h2 class="cert-title">${esc(cert.learner)}</h2><div class="secondary mt-1">${esc(t('forCompleting'))} <strong>${esc(cert.course)}</strong></div></div>
@@ -1154,6 +1576,10 @@
 
   function renderMain() {
     const main = document.getElementById('app-main');
+    if (live.publicVerifyOpen) {
+      main.innerHTML = renderPublicVerify();
+      return;
+    }
     switch (state.view) {
       case 'player': main.innerHTML = renderPlayer(); break;
       case 'assignments': main.innerHTML = renderAssignments(); break;
@@ -1163,6 +1589,34 @@
       case 'certificates': main.innerHTML = renderCertificates(); break;
       case 'settings': main.innerHTML = renderSettings(); break;
       default: main.innerHTML = renderOverview(); break;
+    }
+  }
+
+  async function runPublicVerify(id) {
+    const clean = String(id || '').trim();
+    live.publicVerifyOpen = true;
+    live.verifyQuery = clean;
+    if (!clean) {
+      live.verifyResult = null;
+      live.verifyLoading = false;
+      render();
+      return;
+    }
+    try {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('verify', clean);
+      window.history.replaceState({}, '', nextUrl.toString());
+    } catch (_) {}
+    live.verifyLoading = true;
+    render();
+    try {
+      live.verifyResult = await DB.verifyCertificate(clean);
+    } catch (err) {
+      live.verifyResult = { found: false, record: null };
+      showToast(err.message);
+    } finally {
+      live.verifyLoading = false;
+      render();
     }
   }
 
@@ -1363,7 +1817,14 @@
     if (cmdBtn) { const act = (window.__cmdList || [])[Number(cmdBtn.dataset.cmdIdx)]; document.getElementById('cmd-modal').classList.remove('open'); if (act) act.run(); return; }
 
     const viewBtn = e.target.closest('[data-view]');
-    if (viewBtn) { state.view = viewBtn.dataset.view; closeSidebar(); render(); return; }
+    if (viewBtn) {
+      live.publicVerifyOpen = false;
+      try { const u = new URL(window.location.href); u.searchParams.delete('verify'); window.history.replaceState({}, '', u.toString()); } catch (_) {}
+      state.view = viewBtn.dataset.view;
+      closeSidebar();
+      render();
+      return;
+    }
 
     const modeBtn = e.target.closest('[data-mode]');
     if (modeBtn) { switchMode(modeBtn.dataset.mode); return; }
@@ -1446,6 +1907,65 @@
 
     const assignRow = e.target.closest('[data-select-assignment]');
     if (assignRow) { ms().selectedAssignmentId = assignRow.dataset.selectAssignment; renderMain(); saveState(); return; }
+
+    const liveAssignRow = e.target.closest('[data-select-live-assign]');
+    if (liveAssignRow) { live.selectedLiveAssignKey = liveAssignRow.dataset.selectLiveAssign; renderMain(); return; }
+
+    const delPostBtn = e.target.closest('[data-delete-post]');
+    if (delPostBtn && isLiveAuthed()) {
+      try {
+        await DB.deleteCommunityPost(delPostBtn.dataset.deletePost);
+        await refreshLiveData();
+        showToast(t('postDeleted'));
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const liveAttBtn = e.target.closest('[data-live-att]');
+    if (liveAttBtn && isLiveAuthed() && can.markAttendance()) {
+      const [userId, st] = liveAttBtn.dataset.liveAtt.split(':');
+      try {
+        await DB.markAttendance(activeOrg().id, {
+          containerId: live.attendanceContainerId,
+          userId,
+          sessionDate: live.attendanceDate,
+          status: st,
+        });
+        await refreshLiveData();
+        showToast(st);
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const liveFeeBtn = e.target.closest('[data-live-fee]');
+    if (liveFeeBtn && isLiveAuthed() && can.manageFees()) {
+      const [feeId, nextStatus] = liveFeeBtn.dataset.liveFee.split(':');
+      try {
+        await DB.setFeeStatus(feeId, nextStatus);
+        await refreshLiveData();
+        showToast(nextStatus);
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const openVerifyBtn = e.target.closest('[data-open-verify]');
+    if (openVerifyBtn) {
+      await runPublicVerify(openVerifyBtn.dataset.openVerify || '');
+      return;
+    }
+
+    if (e.target.closest('#btn-back-from-verify')) {
+      live.publicVerifyOpen = false;
+      try { const u = new URL(window.location.href); u.searchParams.delete('verify'); window.history.replaceState({}, '', u.toString()); } catch (_) {}
+      render();
+      return;
+    }
 
     const filterBtn = e.target.closest('[data-community-filter]');
     if (filterBtn) { state.communityFilter = filterBtn.dataset.communityFilter; renderMain(); return; }
@@ -1532,6 +2052,16 @@
     if (e.target.id === 'player-course-select') {
       const c = getActiveCoursesList().find((x) => x.id === e.target.value);
       if (c) { ms().activeCourseId = c.id; ms().activeLessonId = (c.lessons[0] || {}).id || null; renderMain(); saveState(); }
+    } else if (e.target.id === 'att-container-select') {
+      live.attendanceContainerId = e.target.value;
+      renderMain();
+    } else if (e.target.id === 'att-date-input') {
+      live.attendanceDate = e.target.value || new Date().toISOString().slice(0, 10);
+      renderMain();
+    } else if (e.target.id === 'new-cert-member') {
+      const opt = e.target.options[e.target.selectedIndex];
+      const holder = document.getElementById('new-cert-holder');
+      if (opt && holder && !holder.value.trim()) holder.value = opt.dataset.name || '';
     }
   });
 
@@ -1817,7 +2347,120 @@
       showToast('Submitted'); renderMain(); saveState(); return;
     }
 
+    if (e.target.id === 'verify-form') {
+      await runPublicVerify(document.getElementById('verify-id-input').value.trim());
+      return;
+    }
+
+    if (e.target.id === 'assignment-form') {
+      if (!isLiveAuthed() || !activeOrg() || !can.grade()) return;
+      try {
+        const dueRaw = document.getElementById('new-assign-due').value;
+        await DB.createAssignment(activeOrg().id, {
+          containerId: document.getElementById('new-assign-container').value,
+          title: document.getElementById('new-assign-title').value.trim(),
+          maxScore: Number(document.getElementById('new-assign-max').value || 100),
+          dueAt: dueRaw ? new Date(`${dueRaw}T23:59:59Z`).toISOString() : null,
+          instructions: document.getElementById('new-assign-instructions').value.trim(),
+        });
+        e.target.reset();
+        document.getElementById('assignment-modal').classList.remove('open');
+        await refreshLiveData();
+        showToast(t('createAssignmentTitle'));
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.id === 'live-grade-form') {
+      if (!isLiveAuthed() || !can.grade()) return;
+      const subId = e.target.dataset.subId;
+      try {
+        const score = Number(document.getElementById('live-grade-score').value);
+        const feedback = document.getElementById('live-grade-feedback').value.trim();
+        await DB.gradeSubmission(subId, { score, feedback });
+        await refreshLiveData();
+        showToast(`${t('graded')} (${score})`);
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.id === 'live-student-submit-form') {
+      if (!isLiveAuthed() || !activeOrg()) return;
+      const assignId = e.target.dataset.assignId;
+      try {
+        await DB.submitAssignment(activeOrg().id, {
+          assignmentId: assignId,
+          body: document.getElementById('live-student-work').value.trim(),
+        });
+        await refreshLiveData();
+        showToast(t('submitWork'));
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.id === 'fee-form') {
+      if (!isLiveAuthed() || !activeOrg() || !can.manageFees()) return;
+      try {
+        await DB.createFeeRecord(activeOrg().id, {
+          userId: document.getElementById('new-fee-member').value,
+          containerId: document.getElementById('new-fee-container').value || null,
+          itemLabel: document.getElementById('new-fee-item').value.trim(),
+          amountMinor: Number(document.getElementById('new-fee-amount').value || 0),
+          currency: document.getElementById('new-fee-currency').value.trim().toUpperCase(),
+          method: document.getElementById('new-fee-method').value.trim() || 'manual',
+        });
+        e.target.reset();
+        document.getElementById('fee-modal').classList.remove('open');
+        await refreshLiveData();
+        showToast(t('createFeeTitle'));
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.id === 'cert-form') {
+      if (!isLiveAuthed() || !activeOrg() || !can.issueCert()) return;
+      try {
+        const cert = await DB.issueCertificate(activeOrg().id, {
+          userId: document.getElementById('new-cert-member').value,
+          holderName: document.getElementById('new-cert-holder').value.trim(),
+          courseTitle: document.getElementById('new-cert-course').value.trim(),
+          instructorName: document.getElementById('new-cert-instructor').value.trim(),
+        });
+        e.target.reset();
+        document.getElementById('cert-modal').classList.remove('open');
+        await refreshLiveData();
+        showToast(cert.verify_id);
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
     if (e.target.id === 'post-form') {
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          await DB.createCommunityPost(activeOrg().id, {
+            tag: document.getElementById('post-tag').value,
+            title: document.getElementById('post-title').value.trim(),
+            body: document.getElementById('post-body').value.trim(),
+          });
+          e.target.reset();
+          state.communityFilter = 'All';
+          await refreshLiveData();
+          showToast(t('publishPost'));
+        } catch (err) {
+          showToast(err.message);
+        }
+        return;
+      }
       const roleObj = window.PRISM_ROLES.find((r) => r.id === state.role);
       m.data.community.unshift({
         id: `p-${Date.now()}`, author: roleObj.user, role: roleObj.label, initials: roleObj.initials,
@@ -1831,8 +2474,11 @@
   });
 
   render();
+  if (urlVerifyId) {
+    runPublicVerify(urlVerifyId);
+  }
   if (DB.isSupabaseMode()) {
     DB.onAuthStateChange(() => { refreshLiveData(); });
-    refreshLiveData();
+    if (!urlVerifyId) refreshLiveData();
   }
 })();

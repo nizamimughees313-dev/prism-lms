@@ -295,6 +295,122 @@
     </div>
   </div>
 
+  <!-- Create Assignment Modal -->
+  <div id="assignment-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="assignment-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="assignment-modal-title" class="modal-title">Create Assignment</h2>
+        <button class="icon-btn" type="button" data-close-modal="assignment-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="assignment-form" class="stack">
+        <div>
+          <label class="field-label" id="lbl-a-title" for="new-assign-title">Title</label>
+          <input id="new-assign-title" class="input" required />
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-a-container" for="new-assign-container">Course / Class</label>
+            <select id="new-assign-container" class="select" required></select>
+          </div>
+          <div>
+            <label class="field-label" id="lbl-a-max" for="new-assign-max">Max Score</label>
+            <input id="new-assign-max" class="input mono" type="number" min="1" value="100" required />
+          </div>
+        </div>
+        <div>
+          <label class="field-label" id="lbl-a-due" for="new-assign-due">Due Date (optional)</label>
+          <input id="new-assign-due" class="input" type="date" />
+        </div>
+        <div>
+          <label class="field-label" id="lbl-a-inst" for="new-assign-instructions">Instructions</label>
+          <textarea id="new-assign-instructions" class="textarea"></textarea>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-a-cancel" data-close-modal="assignment-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-a-submit">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Create Fee Record Modal -->
+  <div id="fee-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="fee-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="fee-modal-title" class="modal-title">Create Fee Record</h2>
+        <button class="icon-btn" type="button" data-close-modal="fee-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="fee-form" class="stack">
+        <div>
+          <label class="field-label" id="lbl-f-member" for="new-fee-member">Student / Member</label>
+          <select id="new-fee-member" class="select" required></select>
+        </div>
+        <div>
+          <label class="field-label" id="lbl-f-item" for="new-fee-item">Fee Item Label</label>
+          <input id="new-fee-item" class="input" required />
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-f-amount" for="new-fee-amount">Amount (Minor Units)</label>
+            <input id="new-fee-amount" class="input mono" type="number" min="0" required />
+          </div>
+          <div>
+            <label class="field-label" id="lbl-f-currency" for="new-fee-currency">Currency (ISO-3)</label>
+            <input id="new-fee-currency" class="input mono" maxlength="3" required />
+          </div>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-f-method" for="new-fee-method">Method</label>
+            <input id="new-fee-method" class="input" value="bank_transfer" />
+          </div>
+          <div>
+            <label class="field-label" id="lbl-f-container" for="new-fee-container">Course / Class</label>
+            <select id="new-fee-container" class="select"></select>
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-f-cancel" data-close-modal="fee-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-f-submit">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Issue Certificate Modal -->
+  <div id="cert-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="cert-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="cert-modal-title" class="modal-title">Issue Certificate</h2>
+        <button class="icon-btn" type="button" data-close-modal="cert-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="cert-form" class="stack">
+        <div>
+          <label class="field-label" id="lbl-ct-member" for="new-cert-member">Student / Member</label>
+          <select id="new-cert-member" class="select" required></select>
+        </div>
+        <div>
+          <label class="field-label" id="lbl-ct-holder" for="new-cert-holder">Holder Name</label>
+          <input id="new-cert-holder" class="input" required />
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-ct-course" for="new-cert-course">Course Title</label>
+            <input id="new-cert-course" class="input" required />
+          </div>
+          <div>
+            <label class="field-label" id="lbl-ct-inst" for="new-cert-instructor">Instructor Name</label>
+            <input id="new-cert-instructor" class="input" />
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-ct-cancel" data-close-modal="cert-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-ct-submit">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Command Palette (Ctrl+K) -->
   <div id="cmd-modal" class="backdrop" role="dialog" aria-modal="true" aria-label="Quick search command palette">
     <div class="modal" style="padding:14px">
