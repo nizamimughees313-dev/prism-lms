@@ -325,7 +325,26 @@ create table if not exists public.lesson_answers (
   updated_at timestamptz not null default timezone('utc', now())
 );
 
--- 2.19 Privacy / GDPR Requests (Export & Delete-my-data tracking)
+-- 2.19 Community Likes & Replies (XP leaderboard aggregates these)
+create table if not exists public.community_post_likes (
+  post_id uuid not null references public.community_posts(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  created_at timestamptz not null default timezone('utc', now()),
+  primary key (post_id, user_id)
+);
+
+create table if not exists public.community_post_replies (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  post_id uuid not null references public.community_posts(id) on delete cascade,
+  author_id uuid not null references auth.users(id) on delete cascade,
+  body text not null check (char_length(trim(body)) between 1 and 2000),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.20 Privacy / GDPR Requests (Export & Delete-my-data tracking)
 create table if not exists public.privacy_requests (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid references public.organizations(id) on delete set null,
@@ -368,6 +387,10 @@ create index if not exists idx_lesson_questions_org_lesson on public.lesson_ques
 create index if not exists idx_lesson_questions_lesson on public.lesson_questions (lesson_id);
 create index if not exists idx_lesson_answers_org_question on public.lesson_answers (organization_id, question_id, created_at);
 create index if not exists idx_lesson_answers_question on public.lesson_answers (question_id);
+create index if not exists idx_community_likes_org_post on public.community_post_likes (organization_id, post_id);
+create index if not exists idx_community_likes_org_user on public.community_post_likes (organization_id, user_id);
+create index if not exists idx_community_replies_org_post on public.community_post_replies (organization_id, post_id, created_at);
+create index if not exists idx_community_replies_post on public.community_post_replies (post_id);
 create index if not exists idx_privacy_user on public.privacy_requests (user_id, requested_at desc);
 
 -- -----------------------------------------------------------------------------
@@ -382,7 +405,7 @@ begin
     'containers', 'modules', 'lessons', 'enrollments', 'lesson_progress',
     'attendance_records', 'assignments', 'submissions', 'fee_records',
     'certificates', 'community_posts', 'announcements', 'lesson_notes',
-    'lesson_questions', 'lesson_answers', 'privacy_requests'
+    'lesson_questions', 'lesson_answers', 'community_post_replies', 'privacy_requests'
   ] loop
     execute format('drop trigger if exists trg_%I_updated_at on public.%I', tbl, tbl);
     execute format(
@@ -518,6 +541,52 @@ end; $$;
 drop trigger if exists trg_lesson_answers_same_org on public.lesson_answers;
 create trigger trg_lesson_answers_same_org before insert or update on public.lesson_answers
   for each row execute function public.guard_same_org_lesson_answer();
+
+create or replace function public.guard_same_org_community_like()
+returns trigger language plpgsql as $$
+declare
+  v_author uuid;
+begin
+  select p.author_id into v_author
+  from public.community_posts p
+  where p.id = new.post_id
+    and p.organization_id = new.organization_id;
+  if v_author is null then
+    raise exception 'post/organization mismatch on community_post_likes';
+  end if;
+  if v_author = new.user_id then
+    raise exception 'you cannot like your own post';
+  end if;
+  return new;
+end; $$;
+
+drop trigger if exists trg_community_post_likes_same_org on public.community_post_likes;
+create trigger trg_community_post_likes_same_org before insert or update on public.community_post_likes
+  for each row execute function public.guard_same_org_community_like();
+
+create or replace function public.guard_same_org_community_reply()
+returns trigger language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' and (
+    new.organization_id is distinct from old.organization_id
+    or new.post_id is distinct from old.post_id
+    or new.author_id is distinct from old.author_id
+  ) then
+    raise exception 'community_post_replies identity fields are immutable';
+  end if;
+  if not exists (
+    select 1 from public.community_posts p
+    where p.id = new.post_id
+      and p.organization_id = new.organization_id
+  ) then
+    raise exception 'post/organization mismatch on community_post_replies';
+  end if;
+  return new;
+end; $$;
+
+drop trigger if exists trg_community_post_replies_same_org on public.community_post_replies;
+create trigger trg_community_post_replies_same_org before insert or update on public.community_post_replies
+  for each row execute function public.guard_same_org_community_reply();
 
 -- Auto-create profile when a new Supabase Auth user signs up
 create or replace function public.handle_new_auth_user()
@@ -829,7 +898,10 @@ begin
     'certificates', coalesce((select jsonb_agg(to_jsonb(c)) from public.certificates c where c.user_id = auth.uid()), '[]'::jsonb),
     'lesson_notes', coalesce((select jsonb_agg(to_jsonb(ln)) from public.lesson_notes ln where ln.user_id = auth.uid()), '[]'::jsonb),
     'lesson_questions', coalesce((select jsonb_agg(to_jsonb(lq)) from public.lesson_questions lq where lq.author_id = auth.uid()), '[]'::jsonb),
-    'lesson_answers', coalesce((select jsonb_agg(to_jsonb(la)) from public.lesson_answers la where la.author_id = auth.uid()), '[]'::jsonb)
+    'lesson_answers', coalesce((select jsonb_agg(to_jsonb(la)) from public.lesson_answers la where la.author_id = auth.uid()), '[]'::jsonb),
+    'community_posts', coalesce((select jsonb_agg(to_jsonb(cp)) from public.community_posts cp where cp.author_id = auth.uid()), '[]'::jsonb),
+    'community_post_likes', coalesce((select jsonb_agg(to_jsonb(cl)) from public.community_post_likes cl where cl.user_id = auth.uid()), '[]'::jsonb),
+    'community_post_replies', coalesce((select jsonb_agg(to_jsonb(cr)) from public.community_post_replies cr where cr.author_id = auth.uid()), '[]'::jsonb)
   );
 end;
 $$;
@@ -989,6 +1061,92 @@ revoke all on function public.accept_lesson_answer(uuid) from public;
 revoke all on function public.accept_lesson_answer(uuid) from anon;
 grant execute on function public.accept_lesson_answer(uuid) to authenticated;
 
+-- 8.9 Community XP leaderboard (member-only; XP from real activity)
+-- XP leaderboard for one organization. Caller must be an active member;
+-- only active members are ranked. SECURITY DEFINER so aggregates can read
+-- across members' activity rows that RLS would otherwise hide, while the
+-- membership check keeps other tenants out entirely.
+create or replace function public.org_leaderboard(p_org_id uuid)
+returns table (
+  user_id uuid,
+  display_name text,
+  role text,
+  xp bigint,
+  posts bigint,
+  replies bigint,
+  likes_received bigint,
+  lessons_completed bigint,
+  assignments_submitted bigint
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null or not public.is_org_member(p_org_id) then
+    raise exception 'only organization members can view the leaderboard'
+      using errcode = '42501';
+  end if;
+
+  return query
+  select
+    m.user_id,
+    coalesce(nullif(trim(pr.full_name), ''), split_part(coalesce(pr.email, ''), '@', 1), 'Member') as display_name,
+    m.role,
+    (coalesce(p.cnt, 0) * 10
+     + coalesce(r.cnt, 0) * 5
+     + coalesce(l.cnt, 0) * 2
+     + coalesce(lp.cnt, 0) * 20
+     + coalesce(s.cnt, 0) * 15)::bigint as xp,
+    coalesce(p.cnt, 0)::bigint,
+    coalesce(r.cnt, 0)::bigint,
+    coalesce(l.cnt, 0)::bigint,
+    coalesce(lp.cnt, 0)::bigint,
+    coalesce(s.cnt, 0)::bigint
+  from public.memberships m
+  left join public.profiles pr on pr.id = m.user_id
+  left join (
+    select author_id, count(*) as cnt
+    from public.community_posts
+    where organization_id = p_org_id
+    group by author_id
+  ) p on p.author_id = m.user_id
+  left join (
+    select author_id, count(*) as cnt
+    from public.community_post_replies
+    where organization_id = p_org_id
+    group by author_id
+  ) r on r.author_id = m.user_id
+  left join (
+    select cp.author_id, count(*) as cnt
+    from public.community_post_likes lk
+    join public.community_posts cp on cp.id = lk.post_id
+    where lk.organization_id = p_org_id
+    group by cp.author_id
+  ) l on l.author_id = m.user_id
+  left join (
+    select user_id, count(*) as cnt
+    from public.lesson_progress
+    where organization_id = p_org_id and completed = true
+    group by user_id
+  ) lp on lp.user_id = m.user_id
+  left join (
+    select user_id, count(*) as cnt
+    from public.submissions
+    where organization_id = p_org_id and status in ('submitted', 'graded')
+    group by user_id
+  ) s on s.user_id = m.user_id
+  where m.organization_id = p_org_id
+    and m.status = 'active'
+  order by xp desc, display_name asc;
+end;
+$$;
+
+revoke all on function public.org_leaderboard(uuid) from public;
+revoke all on function public.org_leaderboard(uuid) from anon;
+grant execute on function public.org_leaderboard(uuid) to authenticated;
+
 -- Restrict table & RPC grants cleanly (least privilege; RLS governs every row)
 grant usage on schema public to anon, authenticated;
 revoke all on all tables in schema public from anon;
@@ -1014,6 +1172,8 @@ grant select, insert, update, delete on
   public.lesson_questions,
   public.lesson_answers
 to authenticated;
+grant select, insert, delete on public.community_post_likes to authenticated;
+grant select, insert, delete on public.community_post_replies to authenticated;
 grant select, insert on public.privacy_requests to authenticated;
 
 revoke all on function public.verify_certificate(text) from public;
@@ -1056,6 +1216,8 @@ alter table public.announcements enable row level security;
 alter table public.lesson_notes enable row level security;
 alter table public.lesson_questions enable row level security;
 alter table public.lesson_answers enable row level security;
+alter table public.community_post_likes enable row level security;
+alter table public.community_post_replies enable row level security;
 alter table public.privacy_requests enable row level security;
 
 -- 9.1 profiles
@@ -1350,7 +1512,33 @@ drop policy if exists lesson_answers_delete on public.lesson_answers;
 create policy lesson_answers_delete on public.lesson_answers
   for delete using (author_id = auth.uid() or public.is_org_staff(organization_id));
 
--- 9.20 privacy_requests (user sees & creates own only)
+-- 9.20 community_post_likes (members read; like/unlike own only, no self-like)
+drop policy if exists community_likes_select on public.community_post_likes;
+create policy community_likes_select on public.community_post_likes
+  for select using (public.is_org_member(organization_id));
+
+drop policy if exists community_likes_insert on public.community_post_likes;
+create policy community_likes_insert on public.community_post_likes
+  for insert with check (user_id = auth.uid() and public.is_org_member(organization_id));
+
+drop policy if exists community_likes_delete on public.community_post_likes;
+create policy community_likes_delete on public.community_post_likes
+  for delete using (user_id = auth.uid() and public.is_org_member(organization_id));
+
+-- 9.21 community_post_replies (members read & reply own; author/staff delete)
+drop policy if exists community_replies_select on public.community_post_replies;
+create policy community_replies_select on public.community_post_replies
+  for select using (public.is_org_member(organization_id));
+
+drop policy if exists community_replies_insert on public.community_post_replies;
+create policy community_replies_insert on public.community_post_replies
+  for insert with check (author_id = auth.uid() and public.is_org_member(organization_id));
+
+drop policy if exists community_replies_delete on public.community_post_replies;
+create policy community_replies_delete on public.community_post_replies
+  for delete using (author_id = auth.uid() or public.is_org_staff(organization_id));
+
+-- 9.22 privacy_requests (user sees & creates own only)
 drop policy if exists privacy_select_own on public.privacy_requests;
 create policy privacy_select_own on public.privacy_requests
   for select using (user_id = auth.uid());

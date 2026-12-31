@@ -372,7 +372,7 @@ window.PRISM_I18N = {
     communityTitle: 'Community Feed',
     communitySub: 'Peer discussion, announcements, and daily momentum.',
     publishPost: 'Publish Post',
-    leaderboardTitle: 'Weekly Leaderboard',
+    leaderboardTitle: 'XP Leaderboard',
     replies: 'replies',
     all: 'All',
     announcement: 'Announcement',
@@ -555,7 +555,18 @@ window.PRISM_I18N = {
     signedOut: 'Signed out',
     certIssued: 'Certificate issued',
     noLessonsInModule: 'No lessons in this module yet.',
-    likesMockNote: 'Likes, replies & XP leaderboard are preview-only and are not stored in Postgres yet.',
+    likePost: 'Like',
+    writeReplyPlaceholder: 'Write a reply…',
+    postReply: 'Reply',
+    replyPosted: 'Reply posted',
+    replyDeleted: 'Reply deleted',
+    deleteReply: 'Delete',
+    noRepliesYet: 'No replies yet. Be the first to reply.',
+    replyTooLong: 'Reply is too long (max 2000 characters).',
+    loadingCommunitySocial: 'Loading likes, replies & leaderboard…',
+    communitySocialLoadError: 'Could not load likes, replies or leaderboard. Check that supabase/community_social.sql has been applied.',
+    leaderboardSub: 'XP from posts, replies, likes received, completed lessons and submitted assignments.',
+    youTag: 'You',
     discussion: 'Discussion',
     sessionDateField: 'Session Date',
     excused: 'Excused',
@@ -585,7 +596,7 @@ window.PRISM_I18N = {
     issuedAtLabel: 'Issued At',
     verifyIdLabel: 'Verify ID',
     validityLabel: 'Validity',
-    phase2bPartialBanner: 'Live Postgres data: Assignments, Submissions, Attendance, Fees, Community Posts, Announcements, Certificates, private Lesson Notes & Lesson Q&A.',
+    phase2bPartialBanner: 'Live Postgres data: Assignments, Submissions, Attendance, Fees, Community Posts with likes/replies & XP leaderboard, Announcements, Certificates, private Lesson Notes & Lesson Q&A.',
     submitted: 'Submitted',
     previewTag: 'Preview',
     loadingWorkspace: 'Loading your workspace…',
@@ -705,7 +716,7 @@ window.PRISM_I18N = {
     communityTitle: 'کمیونٹی فیڈ',
     communitySub: 'ساتھیوں سے گفتگو، اعلانات اور روزانہ کی پیش رفت۔',
     publishPost: 'پوسٹ شائع کریں',
-    leaderboardTitle: 'ہفتہ وار لیڈر بورڈ',
+    leaderboardTitle: 'XP لیڈر بورڈ',
     replies: 'جوابات',
     all: 'سب',
     announcement: 'اعلان',
@@ -888,7 +899,18 @@ window.PRISM_I18N = {
     signedOut: 'لاگ آؤٹ ہو گیا',
     certIssued: 'سرٹیفکیٹ جاری ہو گیا',
     noLessonsInModule: 'اس ماڈیول میں ابھی کوئی سبق نہیں۔',
-    likesMockNote: 'لائکس، جوابات اور XP لیڈر بورڈ ابھی پیش نظارہ ہیں اور Postgres میں محفوظ نہیں ہوتے۔',
+    likePost: 'پسند کریں',
+    writeReplyPlaceholder: 'جواب لکھیں…',
+    postReply: 'جواب دیں',
+    replyPosted: 'جواب پوسٹ ہو گیا',
+    replyDeleted: 'جواب حذف کر دیا گیا',
+    deleteReply: 'حذف کریں',
+    noRepliesYet: 'ابھی کوئی جواب نہیں۔ پہلا جواب آپ دیں۔',
+    replyTooLong: 'جواب بہت لمبا ہے (زیادہ سے زیادہ 2000 حروف)۔',
+    loadingCommunitySocial: 'لائکس، جوابات اور لیڈر بورڈ لوڈ ہو رہے ہیں…',
+    communitySocialLoadError: 'لائکس، جوابات یا لیڈر بورڈ لوڈ نہیں ہو سکے۔ یقینی بنائیں کہ supabase/community_social.sql لاگو ہو چکا ہے۔',
+    leaderboardSub: 'XP پوسٹس، جوابات، ملنے والے لائکس، مکمل اسباق اور جمع کرائی گئی اسائنمنٹس سے بنتا ہے۔',
+    youTag: 'آپ',
     discussion: 'گفتگو',
     sessionDateField: 'سیشن کی تاریخ',
     excused: 'رخصت / معذرت',
@@ -918,7 +940,7 @@ window.PRISM_I18N = {
     issuedAtLabel: 'جاری کرنے کی تاریخ',
     verifyIdLabel: 'تصدیقی آئی ڈی',
     validityLabel: 'حیثیت',
-    phase2bPartialBanner: 'لائیو Postgres ڈیٹا: اسائنمنٹس، حاضری، فیس، کمیونٹی پوسٹس، اعلانات، سرٹیفکیٹس، نجی سبق نوٹس اور سبق سوال و جواب۔',
+    phase2bPartialBanner: 'لائیو Postgres ڈیٹا: اسائنمنٹس، حاضری، فیس، لائکس/جوابات اور XP لیڈر بورڈ کے ساتھ کمیونٹی پوسٹس، اعلانات، سرٹیفکیٹس، نجی سبق نوٹس اور سبق سوال و جواب۔',
     submitted: 'جمع شدہ',
     previewTag: 'پیش نظارہ',
     loadingWorkspace: 'آپ کا ورک اسپیس لوڈ ہو رہا ہے…',
@@ -1013,8 +1035,13 @@ window.PRISM_MODE_DATA = {
       { id: 'sa-3', courseId: 'sch-phy', title: 'Concave Mirror Ray Diagram Sheet', student: 'Amina Hassan', isMine: true, submittedAt: 'Yesterday', due: 'Dec 29, 2026', status: 'graded', score: 92, maxScore: 100, submissionText: 'Submitted 4 labeled diagrams for object beyond C, at C, between C and F, and at F.', feedback: 'Neat labeling and accurate focal intersections.' },
     ],
     community: [
-      { id: 'sp-1', author: 'Usman Malik', role: 'Teacher', initials: 'UM', tag: 'Announcement', time: '1h ago', title: 'Parent-Teacher Meeting — Saturday 10:00 AM', body: 'Term 2 progress sheets and attendance summaries will be reviewed in the main hall.', likes: 18, liked: false, comments: 4 },
-      { id: 'sp-2', author: 'Amina Hassan', role: 'Student', initials: 'AH', tag: 'Showcase', time: '5h ago', title: 'Optics Lab chart completed early!', body: 'Shared a quick diagram tip for remembering image size beyond 2F.', likes: 15, liked: true, comments: 3 },
+      { id: 'sp-1', author: 'Usman Malik', role: 'Teacher', initials: 'UM', tag: 'Announcement', time: '1h ago', title: 'Parent-Teacher Meeting — Saturday 10:00 AM', body: 'Term 2 progress sheets and attendance summaries will be reviewed in the main hall.', likes: 18, liked: false, comments: 2, replies: [
+        { id: 'sp-1-r1', author: 'Amina Hassan', role: 'Student', time: '40m ago', text: 'Will progress sheets also be shared in the app after the meeting?' },
+        { id: 'sp-1-r2', author: 'Usman Malik', role: 'Teacher', time: '25m ago', text: 'Yes, grades and attendance will be visible here the same evening.' },
+      ] },
+      { id: 'sp-2', author: 'Amina Hassan', role: 'Student', initials: 'AH', tag: 'Showcase', time: '5h ago', title: 'Optics Lab chart completed early!', body: 'Shared a quick diagram tip for remembering image size beyond 2F.', likes: 15, liked: true, comments: 1, replies: [
+        { id: 'sp-2-r1', author: 'Fatima Javed', role: 'Student', time: '2h ago', text: 'The 2F shortcut saved me in today’s quiz, thank you!' },
+      ] },
     ],
     attendance: [
       { id: 'ss-1', name: 'Amina Hassan', isMine: true, ref: 'G10-01', cohort: 'Section A', status: 'present', rate: 96 },
@@ -1086,8 +1113,12 @@ window.PRISM_MODE_DATA = {
       { id: 'ua-3', courseId: 'uni-la', title: 'Problem Set 4: Eigen Decomposition', student: 'Amina Hassan', isMine: true, submittedAt: 'Yesterday', due: 'Dec 30, 2026', status: 'graded', score: 95, maxScore: 100, submissionText: 'Solved all 5 matrix diagonalization proofs.', feedback: 'Rigorous proof on Problem 4.' },
     ],
     community: [
-      { id: 'up-1', author: 'Dr. Imran Qureshi', role: 'Professor', initials: 'IQ', tag: 'Announcement', time: '2h ago', title: 'Midterm Syllabus & Seating Plan Released', body: 'Covers Lectures 1–8 including AVL rotations and Heap sort. Check course Resources.', likes: 42, liked: false, comments: 11 },
-      { id: 'up-2', author: 'Bilal Ahmed', role: 'Student', initials: 'BA', tag: 'Resource', time: '1d ago', title: 'Study sheet: BCNF vs 3NF examples', body: 'Compiled 6 worked schema decompositions from past midterm papers.', likes: 56, liked: true, comments: 8 },
+      { id: 'up-1', author: 'Dr. Imran Qureshi', role: 'Professor', initials: 'IQ', tag: 'Announcement', time: '2h ago', title: 'Midterm Syllabus & Seating Plan Released', body: 'Covers Lectures 1–8 including AVL rotations and Heap sort. Check course Resources.', likes: 42, liked: false, comments: 1, replies: [
+        { id: 'up-1-r1', author: 'Bilal Ahmed', role: 'Student', time: '5h ago', text: 'Is Lecture 8 (hashing) included in the midterm?' },
+      ] },
+      { id: 'up-2', author: 'Bilal Ahmed', role: 'Student', initials: 'BA', tag: 'Resource', time: '1d ago', title: 'Study sheet: BCNF vs 3NF examples', body: 'Compiled 6 worked schema decompositions from past midterm papers.', likes: 56, liked: true, comments: 1, replies: [
+        { id: 'up-2-r1', author: 'Hira Siddiqui', role: 'Student', time: '20h ago', text: 'The BCNF decomposition example is exactly what I was stuck on.' },
+      ] },
     ],
     attendance: [
       { id: 'us-1', name: 'Amina Hassan', isMine: true, ref: 'BSCS-24-018', cohort: 'Sem 5 · A', status: 'present', rate: 95 },
@@ -1157,7 +1188,9 @@ window.PRISM_MODE_DATA = {
       { id: 'aa-2', courseId: 'aca-mdcat', title: 'Daily Test 09: Enzymes (30 MCQs)', student: 'Hassan Raza', isMine: false, submittedAt: 'Yesterday', due: 'Dec 30, 2026', status: 'graded', score: 88, maxScore: 100, submissionText: 'Scored 26.4/30 on enzyme inhibition recall.', feedback: 'Revise feedback inhibition diagram.' },
     ],
     community: [
-      { id: 'ap-1', author: 'Sir Kamran Zaidi', role: 'Instructor', initials: 'KZ', tag: 'Announcement', time: '3h ago', title: 'Full-Length Mock Test this Sunday at 9 AM', body: 'Bubble sheet + digital score breakdown released same evening.', likes: 31, liked: false, comments: 7 },
+      { id: 'ap-1', author: 'Sir Kamran Zaidi', role: 'Instructor', initials: 'KZ', tag: 'Announcement', time: '3h ago', title: 'Full-Length Mock Test this Sunday at 9 AM', body: 'Bubble sheet + digital score breakdown released same evening.', likes: 31, liked: false, comments: 1, replies: [
+        { id: 'ap-1-r1', author: 'Hassan Raza', role: 'Student', time: '1h ago', text: 'Will the answer key be released the same day?' },
+      ] },
     ],
     attendance: [
       { id: 'as-1', name: 'Amina Hassan', isMine: true, ref: 'AP-201', cohort: 'Evening Batch', status: 'present', rate: 98 },
@@ -1224,7 +1257,9 @@ window.PRISM_MODE_DATA = {
       { id: 'ca-2', courseId: 'cr-js', title: 'Mini-App: Local Task Tracker', student: 'Danial Khan', isMine: false, submittedAt: '1d ago', due: 'Self-paced', status: 'graded', score: 91, maxScore: 100, submissionText: 'Clean CRUD flow with persistence and keyboard shortcuts.', feedback: 'Strong UX polish on empty states.' },
     ],
     community: [
-      { id: 'cp-1', author: 'Bilal Studio', role: 'Creator', initials: 'BS', tag: 'Showcase', time: '3h ago', title: 'Share your weekend design system build!', body: 'Post a link or screenshot below for peer critique and live review.', likes: 64, liked: true, comments: 19 },
+      { id: 'cp-1', author: 'Bilal Studio', role: 'Creator', initials: 'BS', tag: 'Showcase', time: '3h ago', title: 'Share your weekend design system build!', body: 'Post a link or screenshot below for peer critique and live review.', likes: 64, liked: true, comments: 1, replies: [
+        { id: 'cp-1-r1', author: 'Danial Khan', role: 'Student', time: '3h ago', text: 'Sharing my token-based theme switcher build tonight.' },
+      ] },
     ],
     attendance: [
       { id: 'cs-1', name: 'Amina Hassan', isMine: true, ref: 'LRN-401', cohort: 'Cohort 4', status: 'present', rate: 100 },
@@ -1290,7 +1325,9 @@ window.PRISM_MODE_DATA = {
       { id: 'oa-2', courseId: 'co-cmp', title: 'Privacy Policy Quiz Sign-off', student: 'Omar Sheikh', isMine: false, submittedAt: '2d ago', due: 'Dec 29, 2026', status: 'graded', score: 96, maxScore: 100, submissionText: 'Passed 10/10 scenario-based PII questions.', feedback: 'Compliance certified for 2027.' },
     ],
     community: [
-      { id: 'op-1', author: 'People Ops', role: 'Admin', initials: 'PO', tag: 'Announcement', time: '4h ago', title: 'Q1 Compliance Window closes Jan 15', body: 'All departments must complete SEC-101 and CMP-120 before renewal cutoff.', likes: 29, liked: false, comments: 5 },
+      { id: 'op-1', author: 'People Ops', role: 'Admin', initials: 'PO', tag: 'Announcement', time: '4h ago', title: 'Q1 Compliance Window closes Jan 15', body: 'All departments must complete SEC-101 and CMP-120 before renewal cutoff.', likes: 29, liked: false, comments: 1, replies: [
+        { id: 'op-1-r1', author: 'Omar Sheikh', role: 'Student', time: '2h ago', text: 'CMP-120 took me 25 minutes, the new module is much clearer.' },
+      ] },
     ],
     attendance: [
       { id: 'os-1', name: 'Amina Hassan', isMine: true, ref: 'EMP-214', cohort: 'Engineering', status: 'present', rate: 100 },

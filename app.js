@@ -85,6 +85,10 @@
     lessonQa: {}, // lessonId -> { questions, answers } (live only)
     lessonQaLoading: {}, // lessonId -> true while fetching
     lessonQaError: {}, // lessonId -> true if fetch failed (e.g. migration not applied)
+    communitySocial: null, // { likes, replies, leaderboard } for active org (live only)
+    communitySocialLoading: false,
+    communitySocialError: false,
+    expandedReplies: {}, // postId -> true when replies are open
     attendanceContainerId: null,
     attendanceDate: DB.dateInTimezone(DB.detectTimezone()),
     attendanceDateTouched: false,
@@ -114,6 +118,11 @@
       }
       if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.announcements)) {
         merged.modeStates[id].data.announcements = clone(window.PRISM_MODE_DATA[id].announcements || []);
+      }
+      if (merged.modeStates[id].data && Array.isArray(merged.modeStates[id].data.community)) {
+        merged.modeStates[id].data.community.forEach((post) => {
+          if (!Array.isArray(post.replies)) post.replies = [];
+        });
       }
     });
     if (!window.PRISM_MODES[merged.mode]) merged.mode = 'school';
@@ -169,6 +178,7 @@
     issueCert: () => ['admin', 'teacher'].includes(effectiveRole()),
     createAnnouncement: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateQa: () => ['admin', 'teacher'].includes(effectiveRole()),
+    moderateCommunity: () => ['admin', 'teacher'].includes(effectiveRole()),
     manageSettings: () => effectiveRole() === 'admin',
   };
 
@@ -1490,21 +1500,87 @@
     `;
   }
 
+  /* Community likes/replies/XP: fetched per org on demand (live), cached in
+     live.communitySocial. Mock mode uses ms().data.community replies +
+     ms().data.leaderboard, adjusted as the demo user acts. */
+  function ensureCommunitySocial(force = false) {
+    if (!isLiveAuthed() || !activeOrg()) return;
+    if (live.communitySocialLoading) return;
+    if (live.communitySocial && !force) return;
+    const orgId = activeOrg().id;
+    live.communitySocialLoading = true;
+    Promise.all([DB.listCommunitySocial(orgId), DB.getOrgLeaderboard(orgId)])
+      .then(([{ likes, replies }, leaderboard]) => {
+        if (!activeOrg() || activeOrg().id !== orgId) return;
+        live.communitySocial = { likes: likes || [], replies: replies || [], leaderboard: leaderboard || [] };
+        live.communitySocialError = false;
+      })
+      .catch(() => { live.communitySocialError = true; })
+      .finally(() => {
+        live.communitySocialLoading = false;
+        if (state.view === 'community') renderMain();
+      });
+  }
+
+  function clearCommunitySocial() {
+    live.communitySocial = null;
+    live.communitySocialLoading = false;
+    live.communitySocialError = false;
+    live.expandedReplies = {};
+  }
+
+  function adjustMockXp(name, delta) {
+    if (!name || !delta) return;
+    const board = ms().data.leaderboard || (ms().data.leaderboard = []);
+    let entry = board.find((l) => l.name === name);
+    if (!entry) {
+      entry = { name, xp: 0, streak: 0, badge: 'Member' };
+      board.push(entry);
+    }
+    entry.xp = Math.max(0, (entry.xp || 0) + delta);
+    board.sort((a, b) => b.xp - a.xp);
+  }
+
+  function renderLeaderboardRows(rows, myKey) {
+    if (!rows.length) return `<div class="small muted">${esc(t('noMatches'))}</div>`;
+    return rows.map((l, i) => `<div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--border)">
+      <div class="row" style="gap:9px"><span class="avatar" style="width:28px;height:28px;font-size:11px">${i + 1}</span><div><div style="font-weight:600;font-size:13px">${esc(l.name)}${l.key && l.key === myKey ? ` <span class="tag tag-teal">${esc(t('youTag'))}</span>` : ''}</div><div class="small muted">${esc(l.meta || '')}</div></div></div>
+      <strong class="mono small"><bdi dir="ltr">${l.xp} XP</bdi></strong>
+    </div>`).join('');
+  }
+
   function renderCommunity() {
     const tags = ['All', 'Announcement', 'Showcase', 'Resource', 'Discussion'];
     const tagLabel = (tg) => tg === 'All' ? t('all') : tg === 'Announcement' ? t('announcement') : tg === 'Showcase' ? t('showcase') : tg === 'Resource' ? t('resource') : t('discussion');
+    const initialsOf = (name) => String(name || '?').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
     if (isLiveAuthed() && activeOrg()) {
+      ensureCommunitySocial();
       const tz = activeOrg().timezone || 'UTC';
       const myUid = live.session.user.id;
       const isAdmin = can.manageSettings();
       const memberMap = {};
       live.members.forEach((mb) => { memberMap[mb.user_id] = mb; });
+      const nameOf = (uid) => {
+        const mb = memberMap[uid];
+        return mb ? (mb.full_name || mb.email) : String(uid || '').slice(0, 8);
+      };
+      const social = live.communitySocial || { likes: [], replies: [], leaderboard: [] };
+      const likesByPost = {};
+      social.likes.forEach((lk) => { (likesByPost[lk.post_id] = likesByPost[lk.post_id] || []).push(lk); });
+      const repliesByPost = {};
+      social.replies.forEach((r) => { (repliesByPost[r.post_id] = repliesByPost[r.post_id] || []).push(r); });
       const posts = live.slice.community.filter((p) => state.communityFilter === 'All' || p.tag === state.communityFilter);
+      const boardRows = social.leaderboard.map((l) => ({
+        key: l.user_id,
+        name: l.display_name,
+        xp: l.xp,
+        meta: `${l.role} · ${l.posts} posts · ${l.replies} ${t('replies')} · ${l.lessons_completed} lessons`,
+      }));
 
       return `
         <div class="page-header"><div><h1 class="page-title">${esc(t('communityTitle'))} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1><p class="page-subtitle">${esc(t('communitySub'))}</p></div></div>
-        <div class="mock-banner">${esc(t('likesMockNote'))}</div>
+        ${live.communitySocialError ? `<div class="mock-banner">${esc(t('communitySocialLoadError'))}</div>` : ''}
         <div class="section-grid">
           <div class="stack">
             <form id="post-form" class="card card-pad stack">
@@ -1527,12 +1603,16 @@
             </form>
             ${posts.length ? posts.map((p) => {
               const author = memberMap[p.author_id];
-              const authorName = author ? (author.full_name || author.email) : p.author_id.slice(0, 8);
-              const initials = String(authorName).split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+              const authorName = nameOf(p.author_id);
               const canDel = p.author_id === myUid || isAdmin;
+              const postLikes = likesByPost[p.id] || [];
+              const liked = postLikes.some((lk) => lk.user_id === myUid);
+              const ownPost = p.author_id === myUid;
+              const postReplies = repliesByPost[p.id] || [];
+              const expanded = Boolean(live.expandedReplies[p.id]);
               return `<article class="card card-pad stack" style="gap:8px">
                 <div class="row-between" style="flex-wrap:wrap;gap:6px">
-                  <div class="row" style="gap:9px"><span class="avatar teal">${esc(initials)}</span><div><div style="font-weight:600;font-size:13px">${esc(authorName)} ${author ? `<span class="small muted">· ${esc(author.role)}</span>` : ''}</div><div class="small muted mono"><bdi dir="ltr">${esc(DB.formatUtcInTz(p.created_at, tz, state.lang))}</bdi></div></div></div>
+                  <div class="row" style="gap:9px"><span class="avatar teal">${esc(initialsOf(authorName))}</span><div><div style="font-weight:600;font-size:13px">${esc(authorName)} ${author ? `<span class="small muted">· ${esc(author.role)}</span>` : ''}</div><div class="small muted mono"><bdi dir="ltr">${esc(DB.formatUtcInTz(p.created_at, tz, state.lang))}</bdi></div></div></div>
                   <div class="row" style="gap:6px">
                     <span class="tag ${p.tag === 'Announcement' ? 'tag-amber' : p.tag === 'Showcase' ? 'tag-teal' : 'tag-cobalt'}">${esc(tagLabel(p.tag))}</span>
                     ${canDel ? `<button type="button" class="btn btn-danger btn-sm" data-delete-post="${esc(p.id)}">${esc(t('deletePost'))}</button>` : ''}
@@ -1540,20 +1620,47 @@
                 </div>
                 <h3 style="margin:0;font-size:15.5px">${esc(p.title)}</h3>
                 <p style="margin:0;font-size:13px;color:var(--text-secondary)">${esc(p.body)}</p>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm ${liked ? 'btn-primary' : 'btn-secondary'}" data-live-like-post="${esc(p.id)}" ${ownPost ? 'disabled' : ''} aria-pressed="${liked}">♥ ${postLikes.length}</button>
+                  <button type="button" class="btn btn-sm btn-secondary" data-toggle-replies="${esc(p.id)}" aria-expanded="${expanded}">${postReplies.length} ${esc(t('replies'))}</button>
+                </div>
+                ${expanded ? `<div class="stack" style="gap:8px;border-top:1px solid var(--border);padding-top:10px">
+                  ${postReplies.length ? postReplies.map((r) => {
+                    const rName = nameOf(r.author_id);
+                    const canDelReply = r.author_id === myUid || can.moderateCommunity();
+                    return `<div class="row-between" style="align-items:flex-start;gap:8px">
+                      <div class="row" style="gap:8px;align-items:flex-start"><span class="avatar" style="width:26px;height:26px;font-size:10px">${esc(initialsOf(rName))}</span>
+                      <div><div style="font-weight:600;font-size:12.5px">${esc(rName)} <span class="small muted mono"><bdi dir="ltr">${esc(DB.formatUtcInTz(r.created_at, tz, state.lang))}</bdi></span></div>
+                      <div style="font-size:13px;color:var(--text-secondary)">${esc(r.body)}</div></div></div>
+                      ${canDelReply ? `<button type="button" class="btn btn-danger btn-sm" data-delete-reply="${esc(r.id)}">${esc(t('deleteReply'))}</button>` : ''}
+                    </div>`;
+                  }).join('') : `<div class="small muted">${esc(t('noRepliesYet'))}</div>`}
+                  <form class="reply-form row" data-post-id="${esc(p.id)}" style="gap:8px">
+                    <input class="input reply-input" maxlength="2000" required placeholder="${esc(t('writeReplyPlaceholder'))}" style="flex:1" />
+                    <button type="submit" class="btn btn-primary btn-sm">${esc(t('postReply'))}</button>
+                  </form>
+                </div>` : ''}
               </article>`;
             }).join('') : `<div class="card card-pad muted">${esc(t('noMatches'))}</div>`}
           </div>
           <div class="card card-pad stack">
-            <div class="section-heading" style="margin-bottom:4px"><h2>${esc(t('leaderboardTitle'))}</h2><span class="tag tag-amber">${esc(t('previewTag'))}</span></div>
-            <div class="small muted">${esc(t('likesMockNote'))}</div>
+            <div class="section-heading" style="margin-bottom:4px"><h2>${esc(t('leaderboardTitle'))}</h2><span class="tag tag-amber">XP</span></div>
+            <div class="small muted">${esc(t('leaderboardSub'))}</div>
+            ${live.communitySocialLoading && !live.communitySocial
+              ? `<div class="small muted">${esc(t('loadingCommunitySocial'))}</div>`
+              : renderLeaderboardRows(boardRows, myUid)}
           </div>
         </div>
       `;
     }
 
-    // Mock fallback
+    // Mock fallback: likes/replies/XP simulate locally and persist in demo state.
     const m = ms();
+    const myName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
     const posts = m.data.community.filter((p) => state.communityFilter === 'All' || p.tag === state.communityFilter);
+    const boardRows = (m.data.leaderboard || []).slice().sort((a, b) => b.xp - a.xp).map((l) => ({
+      key: l.name, name: l.name, xp: l.xp, meta: `${l.streak || 0}d · ${l.badge || ''}`,
+    }));
     return `
       <div class="page-header"><div><h1 class="page-title">${esc(t('communityTitle'))}</h1><p class="page-subtitle">${esc(t('communitySub'))}</p></div></div>
       <div class="section-grid">
@@ -1565,32 +1672,54 @@
                 <option value="Showcase">${esc(t('showcase'))}</option>
                 <option value="Announcement">${esc(t('announcement'))}</option>
                 <option value="Resource">${esc(t('resource'))}</option>
+                <option value="Discussion">${esc(t('discussion'))}</option>
               </select>
             </div>
             <textarea id="post-body" class="textarea" required placeholder="${esc(t('postDetailsPlaceholder'))}"></textarea>
             <div class="row-between" style="flex-wrap:wrap">
               <div class="row" style="flex-wrap:wrap;gap:6px">
-                ${tags.slice(0, 4).map((tg) => `<button type="button" class="mode-chip ${state.communityFilter === tg ? 'active' : ''}" data-community-filter="${tg}">${esc(tagLabel(tg))}</button>`).join('')}
+                ${tags.map((tg) => `<button type="button" class="mode-chip ${state.communityFilter === tg ? 'active' : ''}" data-community-filter="${tg}">${esc(tagLabel(tg))}</button>`).join('')}
               </div>
               <button type="submit" class="btn btn-primary btn-sm">${esc(t('publishPost'))}</button>
             </div>
           </form>
-          ${posts.length ? posts.map((p) => `<article class="card card-pad stack" style="gap:8px">
+          ${posts.length ? posts.map((p) => {
+            if (!Array.isArray(p.replies)) p.replies = [];
+            const expanded = Boolean(live.expandedReplies[p.id]);
+            const replyCount = Math.max(p.comments || 0, p.replies.length);
+            return `<article class="card card-pad stack" style="gap:8px">
             <div class="row-between">
-              <div class="row" style="gap:9px"><span class="avatar teal">${esc(p.initials)}</span><div><div style="font-weight:600;font-size:13px">${esc(p.author)} <span class="small muted">· ${esc(p.role)}</span></div><div class="small muted">${esc(p.time)}</div></div></div>
+              <div class="row" style="gap:9px"><span class="avatar teal">${esc(p.initials || initialsOf(p.author))}</span><div><div style="font-weight:600;font-size:13px">${esc(p.author)} <span class="small muted">· ${esc(p.role)}</span></div><div class="small muted">${esc(p.time)}</div></div></div>
               <span class="tag ${p.tag === 'Announcement' ? 'tag-amber' : p.tag === 'Showcase' ? 'tag-teal' : 'tag-cobalt'}">${esc(tagLabel(p.tag))}</span>
             </div>
             <h3 style="margin:0;font-size:15.5px">${esc(p.title)}</h3>
             <p style="margin:0;font-size:13px;color:var(--text-secondary)">${esc(p.body)}</p>
-            <div class="row" style="gap:12px"><button type="button" class="btn btn-sm ${p.liked ? 'btn-primary' : 'btn-secondary'}" data-like-post="${p.id}">♥ ${p.likes}</button><span class="small muted">${p.comments} ${esc(t('replies'))}</span></div>
-          </article>`).join('') : `<div class="card card-pad muted">${esc(t('noMatches'))}</div>`}
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm ${p.liked ? 'btn-primary' : 'btn-secondary'}" data-like-post="${esc(p.id)}" aria-pressed="${Boolean(p.liked)}">♥ ${p.likes || 0}</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-toggle-replies="${esc(p.id)}" aria-expanded="${expanded}">${replyCount} ${esc(t('replies'))}</button>
+            </div>
+            ${expanded ? `<div class="stack" style="gap:8px;border-top:1px solid var(--border);padding-top:10px">
+              ${p.replies.length ? p.replies.map((r) => {
+                const canDelReply = r.author === myName || can.moderateCommunity();
+                return `<div class="row-between" style="align-items:flex-start;gap:8px">
+                  <div class="row" style="gap:8px;align-items:flex-start"><span class="avatar" style="width:26px;height:26px;font-size:10px">${esc(initialsOf(r.author))}</span>
+                  <div><div style="font-weight:600;font-size:12.5px">${esc(r.author)} <span class="small muted">${esc(r.time || '')}</span></div>
+                  <div style="font-size:13px;color:var(--text-secondary)">${esc(r.text)}</div></div></div>
+                  ${canDelReply ? `<button type="button" class="btn btn-danger btn-sm" data-delete-reply="${esc(r.id)}" data-reply-post="${esc(p.id)}">${esc(t('deleteReply'))}</button>` : ''}
+                </div>`;
+              }).join('') : `<div class="small muted">${esc(t('noRepliesYet'))}</div>`}
+              <form class="reply-form row" data-post-id="${esc(p.id)}" style="gap:8px">
+                <input class="input reply-input" maxlength="2000" required placeholder="${esc(t('writeReplyPlaceholder'))}" style="flex:1" />
+                <button type="submit" class="btn btn-primary btn-sm">${esc(t('postReply'))}</button>
+              </form>
+            </div>` : ''}
+          </article>`;
+          }).join('') : `<div class="card card-pad muted">${esc(t('noMatches'))}</div>`}
         </div>
         <div class="card card-pad stack">
           <div class="section-heading" style="margin-bottom:4px"><h2>${esc(t('leaderboardTitle'))}</h2><span class="tag tag-amber">XP</span></div>
-          ${m.data.leaderboard.map((l, i) => `<div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--border)">
-            <div class="row" style="gap:9px"><span class="avatar" style="width:28px;height:28px;font-size:11px">${i + 1}</span><div><div style="font-weight:600;font-size:13px">${esc(l.name)}</div><div class="small muted"><bdi dir="ltr">${l.streak}d</bdi> · ${esc(l.badge)}</div></div></div>
-            <strong class="mono small">${l.xp}</strong>
-          </div>`).join('')}
+          <div class="small muted">${esc(t('leaderboardSub'))}</div>
+          ${renderLeaderboardRows(boardRows, myName)}
         </div>
       </div>
     `;
@@ -2045,7 +2174,7 @@
         live.orgs = [];
         live.activeOrgId = null;
         live.members = [];
-        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {};
+        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial();
         return;
       }
       const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
@@ -2181,7 +2310,7 @@
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
-      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {};
+      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial();
       live.attendanceDateTouched = false;
       live.attendanceContainerId = null;
       closeSidebar();
@@ -2196,7 +2325,7 @@
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
-    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {};
+    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial();
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
@@ -2386,6 +2515,11 @@
         await DB.deleteCommunityPost(delPostBtn.dataset.deletePost);
         live.slice.community = live.slice.community.filter((p) => p.id !== delPostBtn.dataset.deletePost);
         if (live.optimistic.community) delete live.optimistic.community[delPostBtn.dataset.deletePost];
+        if (live.communitySocial) {
+          live.communitySocial.likes = live.communitySocial.likes.filter((lk) => lk.post_id !== delPostBtn.dataset.deletePost);
+          live.communitySocial.replies = live.communitySocial.replies.filter((r) => r.post_id !== delPostBtn.dataset.deletePost);
+        }
+        delete live.expandedReplies[delPostBtn.dataset.deletePost];
         render();
         showToast(t('postDeleted'));
         await refreshLiveData();
@@ -2602,8 +2736,82 @@
     const filterBtn = e.target.closest('[data-community-filter]');
     if (filterBtn) { state.communityFilter = filterBtn.dataset.communityFilter; renderMain(); return; }
 
+    const toggleRepliesBtn = e.target.closest('[data-toggle-replies]');
+    if (toggleRepliesBtn) {
+      const pid = toggleRepliesBtn.dataset.toggleReplies;
+      live.expandedReplies[pid] = !live.expandedReplies[pid];
+      renderMain();
+      return;
+    }
+
+    const liveLikeBtn = e.target.closest('[data-live-like-post]');
+    if (liveLikeBtn && isLiveAuthed() && activeOrg()) {
+      const postId = liveLikeBtn.dataset.liveLikePost;
+      const myUid = live.session.user.id;
+      if (!live.communitySocial) live.communitySocial = { likes: [], replies: [], leaderboard: [] };
+      const wasLiked = live.communitySocial.likes.some((lk) => lk.post_id === postId && lk.user_id === myUid);
+      // Immediate toggle; revert if the server rejects (e.g. self-like).
+      if (wasLiked) {
+        live.communitySocial.likes = live.communitySocial.likes.filter((lk) => !(lk.post_id === postId && lk.user_id === myUid));
+      } else {
+        live.communitySocial.likes.push({ post_id: postId, user_id: myUid, organization_id: activeOrg().id, created_at: new Date().toISOString() });
+      }
+      renderMain();
+      try {
+        await DB.toggleCommunityLike({ orgId: activeOrg().id, postId, liked: wasLiked });
+        ensureCommunitySocial(true);
+      } catch (err) {
+        if (wasLiked) {
+          live.communitySocial.likes.push({ post_id: postId, user_id: myUid, organization_id: activeOrg().id, created_at: new Date().toISOString() });
+        } else {
+          live.communitySocial.likes = live.communitySocial.likes.filter((lk) => !(lk.post_id === postId && lk.user_id === myUid));
+        }
+        renderMain();
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const delReplyBtn = e.target.closest('[data-delete-reply]');
+    if (delReplyBtn) {
+      const replyId = delReplyBtn.dataset.deleteReply;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteCommunityReply(replyId);
+          if (live.communitySocial) {
+            live.communitySocial.replies = live.communitySocial.replies.filter((r) => r.id !== replyId);
+          }
+          showToast(t('replyDeleted'));
+          renderMain();
+          ensureCommunitySocial(true);
+        } else {
+          const post = ms().data.community.find((x) => x.id === delReplyBtn.dataset.replyPost);
+          const myName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
+          const item = post && (post.replies || []).find((r) => r.id === replyId);
+          if (!post || !item || !(item.author === myName || can.moderateCommunity())) return;
+          post.replies = post.replies.filter((r) => r.id !== replyId);
+          post.comments = Math.max(post.replies.length, (post.comments || 1) - 1);
+          adjustMockXp(item.author, -5);
+          showToast(t('replyDeleted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
     const likeBtn = e.target.closest('[data-like-post]');
-    if (likeBtn) { const p = ms().data.community.find((x) => x.id === likeBtn.dataset.likePost); if (p) { p.liked = !p.liked; p.likes += p.liked ? 1 : -1; renderMain(); saveState(); } return; }
+    if (likeBtn) {
+      const p = ms().data.community.find((x) => x.id === likeBtn.dataset.likePost);
+      if (p) {
+        p.liked = !p.liked;
+        p.likes = Math.max(0, (p.likes || 0) + (p.liked ? 1 : -1));
+        adjustMockXp(p.author, p.liked ? 2 : -2);
+        renderMain(); saveState();
+      }
+      return;
+    }
 
     const attBtn = e.target.closest('[data-att]');
     if (attBtn) { if (!can.markAttendance()) return; const [id, st] = attBtn.dataset.att.split(':'); const row = ms().data.attendance.find((r) => r.id === id); if (row) { row.status = st; showToast(`${row.name}: ${st}`); renderMain(); saveState(); } return; }
@@ -3277,6 +3485,45 @@
       return;
     }
 
+    if (e.target.classList && e.target.classList.contains('reply-form')) {
+      const postId = e.target.dataset.postId;
+      const input = e.target.querySelector('.reply-input');
+      const txt = input ? input.value.trim() : '';
+      if (!txt || !postId) return;
+      if (txt.length > 2000) { showToast(t('replyTooLong')); return; }
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          const created = await DB.createCommunityReply({ orgId: activeOrg().id, postId, body: txt });
+          if (!live.communitySocial) live.communitySocial = { likes: [], replies: [], leaderboard: [] };
+          if (!live.communitySocial.replies.find((r) => r.id === created.id)) {
+            live.communitySocial.replies.push(created);
+          }
+          live.expandedReplies[postId] = true;
+          e.target.reset();
+          showToast(t('replyPosted'));
+          renderMain();
+          ensureCommunitySocial(true);
+        } else {
+          const post = ms().data.community.find((x) => x.id === postId);
+          if (!post) return;
+          const roleObj = window.PRISM_ROLES.find((r) => r.id === state.role);
+          if (!Array.isArray(post.replies)) post.replies = [];
+          post.replies.push({
+            id: `r-${Date.now()}`, author: roleObj.user, role: state.role, time: 'Just now', text: txt,
+          });
+          post.comments = Math.max(post.replies.length, (post.comments || 0) + 1);
+          live.expandedReplies[postId] = true;
+          adjustMockXp(roleObj.user, 5);
+          e.target.reset();
+          showToast(t('replyPosted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message === 'INVALID_REPLY_BODY' ? t('replyTooLong') : err.message);
+      }
+      return;
+    }
+
     if (e.target.id === 'post-form') {
       if (isLiveAuthed() && activeOrg()) {
         try {
@@ -3288,6 +3535,7 @@
           e.target.reset();
           state.communityFilter = 'All';
           await refreshAfterCreate([['community', createdPost]], t('postPublished'));
+          ensureCommunitySocial(true);
         } catch (err) {
           showToast(err.message);
         }
@@ -3299,8 +3547,9 @@
         tag: document.getElementById('post-tag').value, time: 'Just now',
         title: document.getElementById('post-title').value.trim(),
         body: document.getElementById('post-body').value.trim(),
-        likes: 1, liked: true, comments: 0,
+        likes: 0, liked: false, comments: 0, replies: [],
       });
+      adjustMockXp(roleObj.user, 10);
       state.communityFilter = 'All'; showToast(t('postPublished')); renderMain(); saveState();
     }
   });

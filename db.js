@@ -803,6 +803,124 @@
     if (error) throw error;
   }
 
+  /* ---------------- Community Likes, Replies & XP Leaderboard ---------------- */
+
+  async function listCommunityLikes(orgId) {
+    if (!client) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('community_post_likes')
+      .select('*')
+      .eq('organization_id', orgId)
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function listCommunityReplies(orgId) {
+    if (!client) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('community_post_replies')
+      .select('*')
+      .eq('organization_id', orgId)
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    return data || [];
+  }
+
+  /* Likes + replies for the whole org feed in one round trip pair. */
+  async function listCommunitySocial(orgId) {
+    const [likes, replies] = await Promise.all([
+      listCommunityLikes(orgId),
+      listCommunityReplies(orgId),
+    ]);
+    return { likes, replies };
+  }
+
+  /* liked=true removes my like, liked=false adds it. Self-likes are
+     blocked by a Postgres trigger (XP cannot be farmed). */
+  async function toggleCommunityLike({ orgId, postId, liked } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    if (liked) {
+      const { error } = await client
+        .from('community_post_likes')
+        .delete()
+        .eq('post_id', postId)
+        .eq('user_id', session.user.id);
+      if (error) throw error;
+      return { post_id: postId, user_id: session.user.id, organization_id: orgId, liked: false };
+    }
+    const { data, error } = await client
+      .from('community_post_likes')
+      .insert({
+        organization_id: orgId,
+        post_id: postId,
+        user_id: session.user.id,
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return Object.assign({}, data, { liked: true });
+  }
+
+  function cleanReplyBody(body) {
+    const clean = String(body || '').trim();
+    if (!clean || clean.length > 2000) throw new Error('INVALID_REPLY_BODY');
+    return clean;
+  }
+
+  async function createCommunityReply({ orgId, postId, body } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { data, error } = await client
+      .from('community_post_replies')
+      .insert({
+        organization_id: orgId,
+        post_id: postId,
+        author_id: session.user.id,
+        body: cleanReplyBody(body),
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteCommunityReply(replyId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { error } = await client
+      .from('community_post_replies')
+      .delete()
+      .eq('id', replyId);
+    if (error) throw error;
+  }
+
+  /* XP from real activity, computed server-side (member-only RPC):
+     posts x10 + replies x5 + likes received x2 + lessons x20 + submissions x15. */
+  async function getOrgLeaderboard(orgId) {
+    if (!client) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client.rpc('org_leaderboard', { p_org_id: orgId });
+    if (error) throw error;
+    return (data || []).map((row) => Object.assign({}, row, {
+      xp: Number(row.xp) || 0,
+      posts: Number(row.posts) || 0,
+      replies: Number(row.replies) || 0,
+      likes_received: Number(row.likes_received) || 0,
+      lessons_completed: Number(row.lessons_completed) || 0,
+      assignments_submitted: Number(row.assignments_submitted) || 0,
+    }));
+  }
+
   /* ---------------- Announcements (members read; owner/admin/teacher write) ---------------- */
 
   async function listAnnouncements(orgId) {
@@ -1117,6 +1235,13 @@
     submitFeeReceipt,
     createCommunityPost,
     deleteCommunityPost,
+    listCommunityLikes,
+    listCommunityReplies,
+    listCommunitySocial,
+    toggleCommunityLike,
+    createCommunityReply,
+    deleteCommunityReply,
+    getOrgLeaderboard,
     listAnnouncements,
     createAnnouncement,
     deleteAnnouncement,
