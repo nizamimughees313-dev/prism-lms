@@ -6,6 +6,9 @@
   <title>Prism — Universal Modular LMS</title>
   <meta name="description" content="One adaptive Learning Management System for schools, universities, academies, online course creators, corporate training teams, and independent learners." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpolygon points='16 6 26 24 6 24' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cline x1='16' y1='6' x2='20' y2='24' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E" />
+  <meta name="theme-color" content="#0f766e" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -493,5 +496,14 @@
   <script src="./db.js"></script>
   <script src="./data.js"></script>
   <script src="./app.js"></script>
+  <script>
+    // PWA: register the app-shell service worker (guarded; no-op on
+    // file://, in insecure contexts, or where unsupported).
+    if ('serviceWorker' in navigator && /^https?:$/.test(window.location.protocol)) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('./sw.js').catch(function () { /* offline shell is best-effort */ });
+      });
+    }
+  </script>
 </body>
 </html>
