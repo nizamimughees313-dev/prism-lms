@@ -1182,6 +1182,126 @@
     return data;
   }
 
+  /* ---------------- Checkpoint Quizzes (correct answers server-only) ----------------
+     quiz_questions (incl. correct_option) is staff-only under RLS. Students
+     fetch questions via get_quiz_for_attempt (answers stripped) and submit
+     via submit_quiz_attempt (server-graded; attempts cannot be forged). */
+
+  function cleanQuizQuestions(questions) {
+    if (!Array.isArray(questions) || questions.length < 1 || questions.length > 50) {
+      throw new Error('INVALID_QUIZ');
+    }
+    return questions.map((q) => {
+      const prompt = String((q && q.prompt) || '').trim();
+      const options = ((q && q.options) || []).map((o) => String(o || '').trim()).filter(Boolean);
+      const correct = Number(q && q.correct_option);
+      if (!prompt || prompt.length > 1000 || options.length < 2 || options.length > 4
+        || options.some((o) => o.length > 500)
+        || !Number.isInteger(correct) || correct < 0 || correct >= options.length) {
+        throw new Error('INVALID_QUIZ');
+      }
+      return { prompt, options, correct_option: correct };
+    });
+  }
+
+  async function listLessonQuizzes(lessonId) {
+    if (!client) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('quizzes')
+      .select('*')
+      .eq('lesson_id', lessonId)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return data || [];
+  }
+
+  /* Attempts readable under RLS: own rows, or all rows for org staff. */
+  async function listQuizAttempts(quizIds) {
+    if (!client) return [];
+    const ids = (Array.isArray(quizIds) ? quizIds : [quizIds]).filter(Boolean);
+    if (!ids.length) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('quiz_attempts')
+      .select('*')
+      .in('quiz_id', ids)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function listLessonQuizData(lessonId) {
+    const quizzes = await listLessonQuizzes(lessonId);
+    const attempts = await listQuizAttempts(quizzes.map((q) => q.id));
+    return { quizzes, attempts };
+  }
+
+  async function createQuiz({ orgId, lessonId, title, passPercent = 50, questions } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const cleanTitle = String(title || '').trim();
+    const pass = Number(passPercent);
+    if (!cleanTitle || cleanTitle.length > 180
+      || !Number.isInteger(pass) || pass < 1 || pass > 100) {
+      throw new Error('INVALID_QUIZ');
+    }
+    const { data, error } = await client.rpc('create_quiz', {
+      p_org_id: orgId,
+      p_lesson_id: lessonId,
+      p_title: cleanTitle,
+      p_pass_percent: pass,
+      p_questions: cleanQuizQuestions(questions),
+    });
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteQuiz(quizId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { error } = await client
+      .from('quizzes')
+      .delete()
+      .eq('id', quizId);
+    if (error) throw error;
+  }
+
+  /* Questions WITHOUT correct answers (RPC strips them server-side). */
+  async function getQuizForAttempt(quizId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { data, error } = await client.rpc('get_quiz_for_attempt', { p_quiz_id: quizId });
+    if (error) throw error;
+    return data;
+  }
+
+  /* answers: { questionId: optionIndex } — graded server-side. */
+  async function submitQuizAttempt(quizId, answers) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
+      throw new Error('INVALID_QUIZ_ANSWERS');
+    }
+    const clean = {};
+    Object.entries(answers).forEach(([qid, idx]) => {
+      const n = Number(idx);
+      if (qid && Number.isInteger(n) && n >= 0 && n <= 3) clean[qid] = n;
+    });
+    const { data, error } = await client.rpc('submit_quiz_attempt', {
+      p_quiz_id: quizId,
+      p_answers: clean,
+    });
+    if (error) throw error;
+    return data;
+  }
+
   /* ---------------- Phase 2B: Certificates & Public Verification ---------------- */
 
   function buildVerifyUrl(verifyId) {
@@ -1310,6 +1430,13 @@
     createLessonAnswer,
     deleteLessonAnswer,
     acceptLessonAnswer,
+    listLessonQuizzes,
+    listQuizAttempts,
+    listLessonQuizData,
+    createQuiz,
+    deleteQuiz,
+    getQuizForAttempt,
+    submitQuizAttempt,
     buildVerifyUrl,
     issueCertificate,
     verifyCertificate,

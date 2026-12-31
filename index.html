@@ -446,6 +446,34 @@
     </div>
   </div>
 
+  <!-- Create Checkpoint Quiz Modal (staff: owner/admin/teacher) -->
+  <div id="quiz-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="quiz-modal-title">
+    <div class="modal" style="max-height:88vh;overflow-y:auto">
+      <div class="modal-header">
+        <h2 id="quiz-modal-title" class="modal-title">Create Checkpoint Quiz</h2>
+        <button class="icon-btn" type="button" data-close-modal="quiz-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="quiz-form" class="stack">
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-qz-title" for="new-quiz-title">Quiz title</label>
+            <input id="new-quiz-title" class="input" maxlength="180" required />
+          </div>
+          <div>
+            <label class="field-label" id="lbl-qz-pass" for="new-quiz-pass">Pass mark (%)</label>
+            <input id="new-quiz-pass" class="input" type="number" min="1" max="100" value="50" required />
+          </div>
+        </div>
+        <div id="quiz-questions-builder" class="stack"></div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-qz-add-question" style="align-self:flex-start">+ Add question</button>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-qz-cancel" data-close-modal="quiz-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-qz-submit">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Issue Certificate Modal -->
   <div id="cert-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="cert-modal-title">
     <div class="modal">

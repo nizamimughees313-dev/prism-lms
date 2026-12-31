@@ -64,6 +64,7 @@
   }
 
   let state = loadState();
+  const quizUi = {}; // quizId -> { questions, result, loading } attempt-in-progress UI state
   let playTimer = null;
   let cmdIndex = 0;
 
@@ -85,6 +86,9 @@
     lessonQa: {}, // lessonId -> { questions, answers } (live only)
     lessonQaLoading: {}, // lessonId -> true while fetching
     lessonQaError: {}, // lessonId -> true if fetch failed (e.g. migration not applied)
+    lessonQuizzes: {}, // lessonId -> { quizzes, attempts } (live only)
+    lessonQuizzesLoading: {},
+    lessonQuizzesError: {},
     orgMembers: null, // admin member-management list for active org (live only)
     orgInvitations: null, // pending invitations for active org (live only)
     membersLoading: false,
@@ -126,6 +130,9 @@
       }
       if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.members)) {
         merged.modeStates[id].data.members = clone(window.PRISM_MODE_DATA[id].members || []);
+      }
+      if (merged.modeStates[id].data && (!merged.modeStates[id].data.quizzes || typeof merged.modeStates[id].data.quizzes !== 'object')) {
+        merged.modeStates[id].data.quizzes = clone(window.PRISM_MODE_DATA[id].quizzes || {});
       }
       if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.invitations)) {
         merged.modeStates[id].data.invitations = clone(window.PRISM_MODE_DATA[id].invitations || []);
@@ -189,6 +196,7 @@
     issueCert: () => ['admin', 'teacher'].includes(effectiveRole()),
     createAnnouncement: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateQa: () => ['admin', 'teacher'].includes(effectiveRole()),
+    createQuiz: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateCommunity: () => ['admin', 'teacher'].includes(effectiveRole()),
     manageSettings: () => effectiveRole() === 'admin',
     manageMembers: () => effectiveRole() === 'admin', // owner maps to admin in effectiveRole
@@ -379,6 +387,13 @@
     set('lbl-an-pinned', t('pinAnnouncement'));
     set('btn-an-cancel', t('cancel'));
     set('btn-an-submit', t('create'));
+
+    set('quiz-modal-title', t('createQuizTitle'));
+    set('lbl-qz-title', t('quizTitleField'));
+    set('lbl-qz-pass', t('passPercentField'));
+    set('btn-qz-add-question', t('addQuizQuestion'));
+    set('btn-qz-cancel', t('cancel'));
+    set('btn-qz-submit', t('create'));
 
     set('cert-modal-title', t('issueCertTitle'));
     set('lbl-ct-member', t('memberField'));
@@ -1015,6 +1030,65 @@
     return list;
   }
 
+  /* Checkpoint quizzes: fetched per lesson on demand (live), cached in
+     live.lessonQuizzes. Questions/correct answers are never in this cache —
+     attempt questions come from getQuizForAttempt without correct answers.
+     Mock mode uses ms().data.quizzes. */
+  function ensureLessonQuizzes(lessonId) {
+    if (!isLiveAuthed() || !activeOrg() || !lessonId) return;
+    if (live.lessonQuizzes[lessonId] || live.lessonQuizzesLoading[lessonId]) return;
+    live.lessonQuizzesLoading[lessonId] = true;
+    DB.listLessonQuizData(lessonId)
+      .then(({ quizzes, attempts }) => {
+        const existing = live.lessonQuizzes[lessonId] || { quizzes: [], attempts: [] };
+        const mergedQ = (quizzes || []).slice();
+        existing.quizzes.forEach((q) => { if (!mergedQ.find((x) => x.id === q.id)) mergedQ.unshift(q); });
+        const mergedA = (attempts || []).slice();
+        existing.attempts.forEach((a) => { if (!mergedA.find((x) => x.id === a.id)) mergedA.unshift(a); });
+        live.lessonQuizzes[lessonId] = { quizzes: mergedQ, attempts: mergedA };
+        delete live.lessonQuizzesError[lessonId];
+      })
+      .catch(() => { live.lessonQuizzesError[lessonId] = true; })
+      .finally(() => {
+        delete live.lessonQuizzesLoading[lessonId];
+        if (state.view === 'player') renderMain();
+      });
+  }
+
+  function normalizeMockQuizzes(lessonId) {
+    if (!ms().data.quizzes || typeof ms().data.quizzes !== 'object') ms().data.quizzes = {};
+    const list = ms().data.quizzes[lessonId] || (ms().data.quizzes[lessonId] = []);
+    list.forEach((q) => {
+      if (!Array.isArray(q.questions)) q.questions = [];
+      if (!Array.isArray(q.attempts)) q.attempts = [];
+    });
+    return list;
+  }
+
+  /* Quiz builder modal: dynamic question blocks (prompt + up to 4 options +
+     correct-option select). Empty option rows are dropped on submit. */
+  function quizQuestionBlockHtml(idx) {
+    return `<div class="quiz-q-block stack" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px">
+      <div class="row-between" style="flex-wrap:wrap;gap:6px">
+        <strong class="small">${esc(t('quizQuestionField'))} ${idx + 1}</strong>
+        <button type="button" class="btn btn-danger btn-sm" data-remove-quiz-question>${esc(t('removeQuizQuestion'))}</button>
+      </div>
+      <input class="input quiz-q-prompt" maxlength="1000" placeholder="${esc(t('quizQuestionField'))}…" />
+      ${[0, 1, 2, 3].map((o) => `<input class="input quiz-q-option" maxlength="500" placeholder="${esc(t('quizOptionField'))} ${o + 1}${o > 1 ? ' (optional)' : ''}" />`).join('')}
+      <label class="row small" style="gap:8px;flex-wrap:wrap">${esc(t('quizCorrectField'))}
+        <select class="select quiz-q-correct" style="width:auto">
+          ${[0, 1, 2, 3].map((o) => `<option value="${o}">${esc(t('quizOptionField'))} ${o + 1}</option>`).join('')}
+        </select>
+      </label>
+    </div>`;
+  }
+
+  function initQuizBuilder() {
+    const wrap = document.getElementById('quiz-questions-builder');
+    if (!wrap) return;
+    wrap.innerHTML = quizQuestionBlockHtml(0) + quizQuestionBlockHtml(1);
+  }
+
   function renderPlayer() {
     const tr = terms();
     const m = ms();
@@ -1094,6 +1168,40 @@
           answers: q.answers.map((a) => ({
             id: a.id, authorId: null, author: a.author, role: a.role || '',
             time: a.time || '', text: a.text, isAccepted: Boolean(a.isAccepted),
+          })),
+        }));
+    const liveQuizMode = isLiveAuthed() && Boolean(activeOrg());
+    if (liveQuizMode) ensureLessonQuizzes(lesson.id);
+    const quizList = liveQuizMode
+      ? ((live.lessonQuizzes[lesson.id] || {}).quizzes || []).map((q) => ({
+          id: q.id,
+          title: q.title,
+          passPercent: q.pass_percent,
+          questionCount: q.question_count,
+          attempts: ((live.lessonQuizzes[lesson.id] || {}).attempts || [])
+            .filter((a) => a.quiz_id === q.id)
+            .map((a) => ({
+              id: a.id,
+              authorId: a.user_id,
+              author: qaAuthor(a.user_id).name,
+              role: qaAuthor(a.user_id).role,
+              time: DB.formatUtcInTz(a.created_at, qaTz, state.lang),
+              scorePercent: a.score_percent,
+              correctCount: a.correct_count,
+              totalQuestions: a.total_questions,
+              passed: Boolean(a.passed),
+            })),
+        }))
+      : normalizeMockQuizzes(lesson.id).map((q) => ({
+          id: q.id,
+          title: q.title,
+          passPercent: q.passPercent,
+          questionCount: q.questions.length,
+          attempts: q.attempts.map((a) => ({
+            id: a.id, authorId: null, author: a.author, role: a.role || '',
+            time: a.time || '', scorePercent: a.scorePercent,
+            correctCount: a.correctCount, totalQuestions: a.totalQuestions,
+            passed: Boolean(a.passed),
           })),
         }));
     const myMockName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
@@ -1191,6 +1299,60 @@
           </div>`).join('') : `<div class="small muted">${esc(t('noQa'))}</div>`}
         </div>`;
       }
+      if (state.playerTab === 'quiz') {
+        const quizLoading = liveQuizMode && live.lessonQuizzesLoading[lesson.id] && !live.lessonQuizzes[lesson.id];
+        const quizError = liveQuizMode && live.lessonQuizzesError[lesson.id];
+        const attemptRow = (a) => `<div class="row-between small" style="flex-wrap:wrap;gap:6px;padding:6px 0;border-top:1px solid var(--border)">
+            <span><strong>${esc(a.author)}</strong>${a.role ? ` · ${esc(a.role)}` : ''} · <bdi dir="ltr">${esc(a.time)}</bdi></span>
+            <span class="row" style="gap:6px">
+              <span class="mono">${a.correctCount}/${a.totalQuestions} · ${a.scorePercent}%</span>
+              <span class="tag ${a.passed ? 'tag-success' : 'tag-danger'}">${esc(t(a.passed ? 'quizPassed' : 'quizFailed'))}</span>
+            </span>
+          </div>`;
+        const quizCard = (q) => {
+          const ui = quizUi[q.id] || {};
+          const myAttempts = liveQuizMode
+            ? q.attempts.filter((a) => live.session && a.authorId === live.session.user.id)
+            : q.attempts.filter((a) => a.author === myMockName);
+          const shownAttempts = can.createQuiz() ? q.attempts : myAttempts;
+          return `<div style="padding:11px 12px;border:1px solid var(--border);border-radius:8px">
+            <div class="row-between" style="flex-wrap:wrap;gap:6px">
+              <strong style="font-size:13.5px">${esc(q.title)}</strong>
+              <span class="small muted">${q.questionCount} ${esc(t('quizQuestionsCount'))} · ${esc(t('passMarkLabel'))} ${q.passPercent}%</span>
+            </div>
+            <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:8px">
+              <button type="button" class="btn btn-primary btn-sm" data-start-quiz="${esc(q.id)}">${esc(t('startQuiz'))}</button>
+              ${can.createQuiz() ? `<button type="button" class="btn btn-danger btn-sm" data-delete-quiz="${esc(q.id)}">${esc(t('deleteQuiz'))}</button>` : ''}
+            </div>
+            ${ui.loading ? `<div class="small muted" style="margin-top:8px">${esc(t('loadingQuiz'))}</div>` : ''}
+            ${ui.result ? `<div class="preview-notice" style="margin-top:8px">
+              ${esc(t('quizScoreLabel'))}: <strong class="mono">${ui.result.correctCount}/${ui.result.totalQuestions} · ${ui.result.scorePercent}%</strong>
+              — ${esc(t(ui.result.passed ? 'quizPassed' : 'quizFailed'))}
+            </div>` : ''}
+            ${ui.questions ? `<form class="quiz-attempt-form stack" data-quiz-id="${esc(q.id)}" style="margin-top:10px">
+              ${ui.questions.map((qq, qi) => `<div class="stack" style="gap:4px">
+                <strong class="small">${qi + 1}. ${esc(qq.prompt)}</strong>
+                ${qq.options.map((opt, oi) => `<label class="row small" style="gap:8px;cursor:pointer">
+                  <input type="radio" name="quiz-${esc(q.id)}-${esc(qq.id)}" value="${oi}" data-quiz-question="${esc(qq.id)}" />
+                  <span>${esc(opt)}</span>
+                </label>`).join('')}
+              </div>`).join('')}
+              <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-end">${esc(t('submitQuiz'))}</button>
+            </form>` : ''}
+            <div style="margin-top:10px">
+              <strong class="small">${esc(t(can.createQuiz() ? 'quizResults' : 'yourAttempts'))} (${shownAttempts.length})</strong>
+              ${shownAttempts.length ? shownAttempts.map(attemptRow).join('') : `<div class="small muted">${esc(t('noQuizAttempts'))}</div>`}
+            </div>
+          </div>`;
+        };
+        return `<div class="stack">
+          <div class="small muted">${esc(t('quizNotice'))}</div>
+          ${can.createQuiz() ? `<button type="button" class="btn btn-primary btn-sm" style="align-self:flex-start" data-open-modal="quiz-modal">${esc(t('createQuizBtn'))}</button>` : ''}
+          ${quizError ? `<div class="preview-notice">${esc(t('quizLoadError'))}</div>` : ''}
+          ${quizLoading ? `<div class="small muted">${esc(t('loadingQuiz'))}</div>`
+            : quizList.length ? quizList.map(quizCard).join('') : `<div class="small muted">${esc(t('noQuizzesYet'))}</div>`}
+        </div>`;
+      }
       return `<div class="stack" style="gap:8px">
         ${(lesson.resources || []).map((r) => `<div class="row-between" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px">
           <span style="font-size:13px;font-weight:500">${esc(r)}</span>
@@ -1278,6 +1440,7 @@
             <button type="button" class="tab-btn ${state.playerTab === 'notes' ? 'active' : ''}" data-player-tab="notes">${esc(t('notes'))} (${notes.length})</button>
             ${mods.aiTutor ? `<button type="button" class="tab-btn ${state.playerTab === 'ai' ? 'active' : ''}" data-player-tab="ai">${esc(t('aiTutor'))}</button>` : ''}
             <button type="button" class="tab-btn ${state.playerTab === 'qa' ? 'active' : ''}" data-player-tab="qa">${esc(t('qa'))} (${qaList.length})</button>
+            <button type="button" class="tab-btn ${state.playerTab === 'quiz' ? 'active' : ''}" data-player-tab="quiz">${esc(t('quizTab'))} (${quizList.length})</button>
             <button type="button" class="tab-btn ${state.playerTab === 'resources' ? 'active' : ''}" data-player-tab="resources">${esc(t('resources'))}</button>
           </div>
           <div class="card-pad">${tabContent()}</div>
@@ -2301,7 +2464,7 @@
         live.orgs = [];
         live.activeOrgId = null;
         live.members = [];
-        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial(); clearMemberManagement();
+        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement();
         return;
       }
       const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
@@ -2437,7 +2600,7 @@
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
-      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial(); clearMemberManagement();
+      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement();
       live.attendanceDateTouched = false;
       live.attendanceContainerId = null;
       closeSidebar();
@@ -2452,7 +2615,7 @@
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
-    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial(); clearMemberManagement();
+    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement();
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
@@ -2484,6 +2647,8 @@
       if (target === 'course-modal' && !can.createCourse()) return;
       if (target === 'lesson-modal' && !can.addLesson()) return;
       if (target === 'announcement-modal' && !can.createAnnouncement()) return;
+      if (target === 'quiz-modal' && !can.createQuiz()) return;
+      if (target === 'quiz-modal') initQuizBuilder();
       if (target === 'auth-modal') { live.authError = ''; live.authNotice = ''; renderAuthModal(); }
       syncModalLabels();
       document.getElementById(target).classList.add('open');
@@ -2793,6 +2958,72 @@
           });
           if (toggled === null) return;
           showToast(t(toggled ? 'answerAcceptedToast' : 'answerUnacceptedToast'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.closest('#btn-qz-add-question')) {
+      const wrap = document.getElementById('quiz-questions-builder');
+      if (wrap) wrap.insertAdjacentHTML('beforeend', quizQuestionBlockHtml(wrap.querySelectorAll('.quiz-q-block').length));
+      return;
+    }
+
+    const removeQuizQBtn = e.target.closest('[data-remove-quiz-question]');
+    if (removeQuizQBtn) {
+      const block = removeQuizQBtn.closest('.quiz-q-block');
+      if (block) block.remove();
+      return;
+    }
+
+    const startQuizBtn = e.target.closest('[data-start-quiz]');
+    if (startQuizBtn) {
+      const quizId = startQuizBtn.dataset.startQuiz;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson || !quizId) return;
+      quizUi[quizId] = { loading: true };
+      renderMain();
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          const data = await DB.getQuizForAttempt(quizId);
+          quizUi[quizId] = { questions: (data && data.questions) || [] };
+        } else {
+          const quiz = normalizeMockQuizzes(lesson.id).find((q) => q.id === quizId);
+          if (!quiz) { delete quizUi[quizId]; renderMain(); return; }
+          // Mock only: strip correct answers from the attempt UI state.
+          quizUi[quizId] = { questions: quiz.questions.map((qq) => ({ id: qq.id, prompt: qq.prompt, options: qq.options.slice() })) };
+        }
+      } catch (err) {
+        delete quizUi[quizId];
+        showToast(err.message);
+      }
+      renderMain();
+      return;
+    }
+
+    const deleteQuizBtn = e.target.closest('[data-delete-quiz]');
+    if (deleteQuizBtn && can.createQuiz()) {
+      const quizId = deleteQuizBtn.dataset.deleteQuiz;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson || !quizId) return;
+      if (!window.confirm(t('confirmDeleteQuiz'))) return;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteQuiz(quizId);
+          const cache = live.lessonQuizzes[lesson.id] || { quizzes: [], attempts: [] };
+          cache.quizzes = cache.quizzes.filter((q) => q.id !== quizId);
+          cache.attempts = cache.attempts.filter((a) => a.quiz_id !== quizId);
+          live.lessonQuizzes[lesson.id] = cache;
+          delete quizUi[quizId];
+          showToast(t('quizDeleted'));
+          renderMain();
+        } else {
+          ms().data.quizzes[lesson.id] = normalizeMockQuizzes(lesson.id).filter((q) => q.id !== quizId);
+          delete quizUi[quizId];
+          showToast(t('quizDeleted'));
           renderMain(); saveState();
         }
       } catch (err) {
@@ -3507,6 +3738,114 @@
       });
       e.target.reset();
       showToast(t('answerPosted')); renderMain(); saveState(); return;
+    }
+
+    if (e.target.id === 'quiz-form') {
+      if (!can.createQuiz()) return;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      const quizTitle = document.getElementById('new-quiz-title').value.trim();
+      const passPercent = Number(document.getElementById('new-quiz-pass').value);
+      const questions = [];
+      let valid = Boolean(quizTitle) && Number.isInteger(passPercent) && passPercent >= 1 && passPercent <= 100;
+      e.target.querySelectorAll('.quiz-q-block').forEach((block) => {
+        const prompt = block.querySelector('.quiz-q-prompt').value.trim();
+        const rawOptions = Array.from(block.querySelectorAll('.quiz-q-option')).map((i) => i.value.trim());
+        const correctRaw = Number(block.querySelector('.quiz-q-correct').value);
+        const options = rawOptions.filter(Boolean);
+        // Correct index must point at a filled option; remap after dropping empties.
+        const correct = rawOptions.slice(0, correctRaw + 1).filter(Boolean).length - 1;
+        if (!prompt || options.length < 2 || !rawOptions[correctRaw]) valid = false;
+        questions.push({ prompt, options, correct_option: correct });
+      });
+      if (!valid || !questions.length) { showToast(t('invalidQuiz')); return; }
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          const created = await DB.createQuiz({
+            orgId: activeOrg().id, lessonId: lesson.id, title: quizTitle, passPercent, questions,
+          });
+          const cache = live.lessonQuizzes[lesson.id] || { quizzes: [], attempts: [] };
+          if (!cache.quizzes.find((q) => q.id === created.id)) cache.quizzes.unshift(created);
+          live.lessonQuizzes[lesson.id] = cache;
+          delete live.lessonQuizzesError[lesson.id];
+          e.target.reset();
+          document.getElementById('quiz-modal').classList.remove('open');
+          state.playerTab = 'quiz';
+          showToast(t('quizCreated'));
+          renderMain();
+        } else {
+          const quizId = `qz-${Date.now()}`;
+          normalizeMockQuizzes(lesson.id).unshift({
+            id: quizId,
+            title: quizTitle,
+            passPercent,
+            author: window.PRISM_ROLES.find((r) => r.id === state.role).user,
+            questions: questions.map((q, i) => ({
+              id: `${quizId}-q${i + 1}`, prompt: q.prompt, options: q.options, correct: q.correct_option,
+            })),
+            attempts: [],
+          });
+          e.target.reset();
+          document.getElementById('quiz-modal').classList.remove('open');
+          state.playerTab = 'quiz';
+          showToast(t('quizCreated'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message === 'INVALID_QUIZ' ? t('invalidQuiz') : err.message);
+      }
+      return;
+    }
+
+    if (e.target.classList && e.target.classList.contains('quiz-attempt-form')) {
+      const quizId = e.target.dataset.quizId;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson || !quizId) return;
+      const ui = quizUi[quizId] || {};
+      const answers = {};
+      e.target.querySelectorAll('input[type="radio"]:checked').forEach((input) => {
+        answers[input.dataset.quizQuestion] = Number(input.value);
+      });
+      if (!ui.questions || Object.keys(answers).length < ui.questions.length) {
+        showToast(t('answerAllQuestions'));
+        return;
+      }
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          const attempt = await DB.submitQuizAttempt(quizId, answers);
+          const cache = live.lessonQuizzes[lesson.id] || { quizzes: [], attempts: [] };
+          if (!cache.attempts.find((a) => a.id === attempt.id)) cache.attempts.unshift(attempt);
+          live.lessonQuizzes[lesson.id] = cache;
+          quizUi[quizId] = {
+            result: {
+              scorePercent: attempt.score_percent,
+              correctCount: attempt.correct_count,
+              totalQuestions: attempt.total_questions,
+              passed: Boolean(attempt.passed),
+            },
+          };
+          showToast(t('quizSubmittedToast'));
+          renderMain();
+        } else {
+          const quiz = normalizeMockQuizzes(lesson.id).find((q) => q.id === quizId);
+          if (!quiz) return;
+          const total = quiz.questions.length;
+          const correctCount = quiz.questions.filter((qq) => answers[qq.id] === qq.correct).length;
+          const scorePercent = total ? Math.round((correctCount / total) * 100) : 0;
+          const passed = scorePercent >= quiz.passPercent;
+          const roleObj = window.PRISM_ROLES.find((r) => r.id === state.role);
+          quiz.attempts.unshift({
+            id: `qa-${Date.now()}`, author: roleObj.user, role: state.role,
+            scorePercent, correctCount, totalQuestions: total, passed, time: 'Just now',
+          });
+          quizUi[quizId] = { result: { scorePercent, correctCount, totalQuestions: total, passed } };
+          showToast(t('quizSubmittedToast'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message === 'INVALID_QUIZ_ANSWERS' ? t('answerAllQuestions') : err.message);
+      }
+      return;
     }
 
     if (e.target.id === 'grade-form') {

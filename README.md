@@ -25,6 +25,8 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
 
 10. **Member Management (`memberships`, `organization_invitations`):** Modules & Setup shows a Members section for owner/admin only — name, email, role, status, role change (admin/teacher/student), remove member, and pending invitations with revoke. Server-side SECURITY DEFINER RPCs (`list_org_members`, `list_org_invitations`, `change_member_role`, `remove_org_member`, `revoke_org_invitation`) enforce owner protection (owner cannot be demoted/removed, owner role cannot be assigned) and last-admin protection (you cannot remove/demote yourself as the last admin); a guard trigger enforces the same rules on direct table writes and re-invites, and the memberships UPDATE policy no longer allows touching owner rows. Mock mode simulates with seeded members/invitations per workspace mode. **Live DB note:** run [`supabase/member_management.sql`](./supabase/member_management.sql) once in the Supabase SQL Editor (idempotent) before live member management works on an existing project; fresh installs get it from `schema.sql`.
 
+11. **Checkpoint Quizzes (`quizzes`, `quiz_questions`, `quiz_attempts`):** Focus Player Quiz tab — staff (owner/admin/teacher) create a quiz per lesson via `#quiz-modal` (title, pass mark %, MCQ questions with 2–4 options) through the atomic `create_quiz` RPC. **Correct answers never reach students:** `quiz_questions` (incl. `correct_option`) is staff-only under RLS; students fetch questions via `get_quiz_for_attempt` (answers stripped server-side) and submit via `submit_quiz_attempt`, which grades server-side and records score/pass — direct INSERT into `quiz_attempts` is not granted, so scores cannot be forged. Students see their own attempts; staff see all results per quiz. Own attempts are included in `export_my_data()`. Mock mode simulates locally with seeded quizzes. **Live DB note:** run [`supabase/quizzes.sql`](./supabase/quizzes.sql) once in the Supabase SQL Editor (idempotent) before live quizzes work on an existing project; fresh installs get it from `schema.sql`.
+
 ### Verification Evidence (Separated Honestly by Environment)
 - **Live Supabase — `anon` security & RPC (re-verified in Phase 2B, Confirm email ON):**
   - Direct `anon` `SELECT` returned **`401`** on all 8 checked tables: `organizations`, `containers`, `assignments`, `submissions`, `attendance_records`, `fee_records`, `community_posts`, `certificates`.
@@ -55,7 +57,7 @@ Prism is installable as a PWA ([`manifest.webmanifest`](./manifest.webmanifest),
 ```text
 prism-lms/
 ├── landing.html                  # Standalone public landing page (inline CSS/JS, zero external requests, EN/UR-RTL hero)
-├── index.html                    # Shell + Auth/Org/Invite/Course/Module/Lesson/Assignment/Fee/Receipt/Announcement/Cert modals
+├── index.html                    # Shell + Auth/Org/Invite/Course/Module/Lesson/Assignment/Fee/Receipt/Announcement/Quiz/Cert modals
 ├── styles.css                    # System font stack, Light/Dark, RTL, responsive 390px+
 ├── supabase-config.js            # Live project URL + public anon key (never service_role!)
 ├── db.js                         # Unified PrismDB layer (Phase 2A + 2B CRUD + mock fallback)
@@ -65,7 +67,7 @@ prism-lms/
 │   ├── qrcode.js                 # Local MIT qrcode-generator@1.4.4
 │   └── supabase.js               # Local @supabase/supabase-js@2.49.1 UMD
 ├── supabase/
-│   ├── schema.sql                # 22 tables, triggers, RPCs, grants, strict RLS policies
+│   ├── schema.sql                # 25 tables, triggers, RPCs, grants, strict RLS policies
 │   ├── fee_receipt_rpc.sql       # Idempotent manual fee receipt RPC migration (run once live)
 │   ├── lesson_notes.sql          # Idempotent private lesson notes migration (run once live)
 │   ├── lesson_qa.sql             # Idempotent lesson Q&A migration (run once live)
