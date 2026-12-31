@@ -6,9 +6,6 @@
   <title>Prism — Universal Modular LMS</title>
   <meta name="description" content="One adaptive Learning Management System for schools, universities, academies, online course creators, corporate training teams, and independent learners." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpolygon points='16 6 26 24 6 24' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cline x1='16' y1='6' x2='20' y2='24' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Naskh+Arabic:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -37,7 +34,12 @@
         <label for="mode-select" class="workspace-label" id="active-workspace-label">Active Workspace</label>
         <select id="mode-select" class="mode-select" aria-label="Switch workspace mode"></select>
 
-        <div class="mobile-role-wrap">
+        <div id="live-org-actions" class="row" style="gap:6px;margin-top:8px;display:none">
+          <button type="button" class="btn btn-secondary btn-sm" style="flex:1" id="btn-open-new-org" data-open-modal="org-modal"></button>
+          <button type="button" class="btn btn-secondary btn-sm" style="flex:1" id="btn-open-invite" data-open-modal="invite-modal"></button>
+        </div>
+
+        <div class="mobile-role-wrap" id="mobile-role-wrap">
           <label for="mobile-role-select" class="workspace-label" id="mobile-role-label" style="margin-top:10px">Switch Role</label>
           <select id="mobile-role-select" class="mode-select" aria-label="Switch role on mobile"></select>
         </div>
@@ -51,6 +53,7 @@
           <div id="profile-name" class="profile-name">Sana Tariq</div>
           <div id="profile-role" class="profile-role">Workspace Owner</div>
         </div>
+        <button id="btn-auth-footer" class="icon-btn" type="button" style="display:none;padding:0 7px;height:30px;font-size:11.5px"></button>
       </div>
     </aside>
 
@@ -71,6 +74,7 @@
         <div class="topbar-right">
           <div id="role-pills" class="role-pills" role="group" aria-label="Switch role"></div>
 
+          <button id="backend-btn" class="icon-btn" type="button" data-open-modal="auth-modal"></button>
           <button id="lang-toggle" class="icon-btn" type="button" title="Switch language / direction">اردو</button>
           <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Toggle theme"></button>
         </div>
@@ -80,7 +84,7 @@
     </div>
   </div>
 
-  <!-- Create Course Modal -->
+  <!-- Create Course / Container Modal -->
   <div id="course-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="course-modal-title">
     <div class="modal">
       <div class="modal-header">
@@ -90,22 +94,22 @@
       <form id="course-form" class="stack">
         <div>
           <label class="field-label" id="lbl-c-title" for="new-course-title">Title</label>
-          <input id="new-course-title" class="input" required placeholder="e.g., Full-Stack Product Design" />
+          <input id="new-course-title" class="input" required />
         </div>
         <div class="form-grid">
           <div>
             <label class="field-label" id="lbl-c-code" for="new-course-code">Code</label>
-            <input id="new-course-code" class="input" required placeholder="DES-201" />
+            <input id="new-course-code" class="input" required />
           </div>
           <div>
             <label class="field-label" id="lbl-c-cat" for="new-course-category">Category</label>
-            <input id="new-course-category" class="input" placeholder="Design / Core / Tech" />
+            <input id="new-course-category" class="input" />
           </div>
         </div>
         <div class="form-grid">
           <div>
             <label class="field-label" id="lbl-c-cohort" for="new-course-cohort">Cohort / Batch</label>
-            <input id="new-course-cohort" class="input" placeholder="Spring 2027" />
+            <input id="new-course-cohort" class="input" />
           </div>
           <div>
             <label class="field-label" id="lbl-c-accent" for="new-course-accent">Color Accent</label>
@@ -118,8 +122,12 @@
           </div>
         </div>
         <div>
+          <label class="field-label" id="lbl-c-price" for="new-course-price">Price (Minor Units)</label>
+          <input id="new-course-price" class="input mono" type="number" min="0" value="0" />
+        </div>
+        <div>
           <label class="field-label" id="lbl-c-desc" for="new-course-desc">Short Description</label>
-          <textarea id="new-course-desc" class="textarea" placeholder="What will learners accomplish?"></textarea>
+          <textarea id="new-course-desc" class="textarea"></textarea>
         </div>
         <div class="row" style="justify-content:flex-end;margin-top:6px">
           <button type="button" class="btn btn-secondary" id="btn-c-cancel" data-close-modal="course-modal">Cancel</button>
@@ -129,7 +137,27 @@
     </div>
   </div>
 
-  <!-- Add Lesson Modal -->
+  <!-- Add Module Modal -->
+  <div id="module-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="module-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="module-modal-title" class="modal-title">Add Module</h2>
+        <button class="icon-btn" type="button" data-close-modal="module-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="module-form" class="stack">
+        <div>
+          <label class="field-label" id="lbl-m-title" for="new-module-title">Title</label>
+          <input id="new-module-title" class="input" required />
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-m-cancel" data-close-modal="module-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-m-submit">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Add Lesson Modal (Embed URL only — no uploads) -->
   <div id="lesson-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="lesson-modal-title">
     <div class="modal">
       <div class="modal-header">
@@ -139,7 +167,11 @@
       <form id="lesson-form" class="stack">
         <div>
           <label class="field-label" id="lbl-l-title" for="new-lesson-title">Title</label>
-          <input id="new-lesson-title" class="input" required placeholder="e.g., Responsive Navigation Patterns" />
+          <input id="new-lesson-title" class="input" required />
+        </div>
+        <div id="lesson-module-select-wrap" style="display:none">
+          <label class="field-label" id="lbl-l-module" for="new-lesson-module">Module</label>
+          <select id="new-lesson-module" class="select"></select>
         </div>
         <div class="form-grid">
           <div>
@@ -155,12 +187,109 @@
           </div>
         </div>
         <div>
+          <label class="field-label" id="lbl-l-embed" for="new-lesson-embed">Video Embed URL</label>
+          <input id="new-lesson-embed" class="input" type="url" placeholder="https://www.youtube.com/watch?v=..." />
+        </div>
+        <div>
           <label class="field-label" id="lbl-l-sum" for="new-lesson-summary">Summary</label>
-          <textarea id="new-lesson-summary" class="textarea" placeholder="Brief key takeaway for learners…"></textarea>
+          <textarea id="new-lesson-summary" class="textarea"></textarea>
         </div>
         <div class="row" style="justify-content:flex-end;margin-top:6px">
           <button type="button" class="btn btn-secondary" id="btn-l-cancel" data-close-modal="lesson-modal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="btn-l-submit">Add to Course</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Auth & Supabase Connection Modal -->
+  <div id="auth-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="auth-modal-title" class="modal-title">Account &amp; Backend</h2>
+        <button class="icon-btn" type="button" data-close-modal="auth-modal" aria-label="Close">✕</button>
+      </div>
+      <div id="auth-modal-body" class="stack"></div>
+    </div>
+  </div>
+
+  <!-- Create Organization Modal -->
+  <div id="org-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="org-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="org-modal-title" class="modal-title">Create Organization</h2>
+        <button class="icon-btn" type="button" data-close-modal="org-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="org-form" class="stack">
+        <div>
+          <label class="field-label" id="lbl-o-name" for="new-org-name">Organization Name</label>
+          <input id="new-org-name" class="input" required />
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-o-mode" for="new-org-mode">Mode</label>
+            <select id="new-org-mode" class="select"></select>
+          </div>
+          <div>
+            <label class="field-label" id="lbl-o-locale" for="new-org-locale">Default Locale</label>
+            <select id="new-org-locale" class="select">
+              <option value="en">English (en)</option>
+              <option value="ur">اردو (ur)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-o-country" for="new-org-country">Country (ISO-2)</label>
+            <input id="new-org-country" class="input mono" maxlength="2" value="US" required />
+          </div>
+          <div>
+            <label class="field-label" id="lbl-o-currency" for="new-org-currency">Currency (ISO-3)</label>
+            <input id="new-org-currency" class="input mono" maxlength="3" value="USD" required />
+          </div>
+        </div>
+        <div>
+          <label class="field-label" id="lbl-o-tz" for="new-org-tz">Timezone (IANA)</label>
+          <input id="new-org-tz" class="input mono" value="UTC" required />
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-o-cancel" data-close-modal="org-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-o-submit">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Invite Member Modal -->
+  <div id="invite-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="invite-modal-title" class="modal-title">Invite Member</h2>
+        <button class="icon-btn" type="button" data-close-modal="invite-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="invite-form" class="stack">
+        <div>
+          <label class="field-label" id="lbl-i-email" for="invite-email">Email</label>
+          <input id="invite-email" class="input" type="email" required />
+        </div>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" id="lbl-i-role" for="invite-role">Role</label>
+            <select id="invite-role" class="select">
+              <option value="student">student</option>
+              <option value="teacher">teacher</option>
+              <option value="admin">admin</option>
+              <option value="parent">parent</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" id="lbl-i-container" for="invite-container">Enroll in</label>
+            <select id="invite-container" class="select"></select>
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-i-cancel" data-close-modal="invite-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-i-submit">Invite</button>
         </div>
       </form>
     </div>
@@ -177,6 +306,9 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="./vendor/qrcode.js"></script>
+  <script src="./vendor/supabase.js"></script>
+  <script src="./supabase-config.js"></script>
+  <script src="./db.js"></script>
   <script src="./data.js"></script>
   <script src="./app.js"></script>
 </body>

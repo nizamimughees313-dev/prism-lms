@@ -1,0 +1,1028 @@
+-- =============================================================================
+-- Prism Universal LMS — Phase 2A Database Schema & Row Level Security (Supabase)
+-- =============================================================================
+-- Notes:
+--   * Multi-tenant: every tenant-owned table includes organization_id NOT NULL.
+--   * Global-ready: ISO-3166-1 alpha-2 country, ISO-4217 currency, IANA timezone,
+--     locale fields, integer minor units for ALL money, UTC timestamptz everywhere.
+--   * No hard-coded regional assumptions: regional payment/notification tools
+--     live inside organizations.enabled_modules JSONB behind toggles.
+--   * Privacy/compliance: strict RLS per org & role, export_my_data() and
+--     request_delete_my_data() RPCs, no tracking tables.
+--   * Safe to review before applying. Run in Supabase SQL Editor.
+-- =============================================================================
+
+create extension if not exists pgcrypto;
+
+-- -----------------------------------------------------------------------------
+-- 1. Utility Trigger: updated_at in UTC
+-- -----------------------------------------------------------------------------
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = timezone('utc', now());
+  return new;
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 2. Tables
+-- -----------------------------------------------------------------------------
+
+-- 2.1 User Profiles (1:1 with auth.users)
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  email text not null unique,
+  full_name text not null default '',
+  locale text not null default 'en',
+  timezone text not null default 'UTC',
+  deletion_requested_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.2 Organizations (Tenants)
+create table if not exists public.organizations (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (char_length(trim(name)) between 2 and 140),
+  mode text not null check (mode in ('school', 'university', 'academy', 'creator', 'corporate', 'learner')),
+  country char(2) not null default 'US' check (country ~ '^[A-Z]{2}$'),
+  currency char(3) not null default 'USD' check (currency ~ '^[A-Z]{3}$'),
+  timezone text not null default 'UTC',
+  default_locale text not null default 'en',
+  branding jsonb not null default '{}'::jsonb,
+  enabled_modules jsonb not null default '{
+    "community": true,
+    "attendance": false,
+    "fees": false,
+    "certificates": false,
+    "gamification": true,
+    "aiTutor": true,
+    "payments_mor": false,
+    "regional_jazzcash": false,
+    "regional_easypaisa": false,
+    "regional_raast": false,
+    "regional_whatsapp": false
+  }'::jsonb,
+  created_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.3 Memberships (User <-> Organization with Role)
+create table if not exists public.memberships (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  role text not null check (role in ('owner', 'admin', 'teacher', 'student', 'parent')),
+  status text not null default 'active' check (status in ('active', 'suspended')),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now()),
+  unique (organization_id, user_id)
+);
+
+-- 2.4 Invitations (Invite by email before or after user signs up)
+create table if not exists public.organization_invitations (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  email text not null check (position('@' in email) > 1),
+  role text not null check (role in ('admin', 'teacher', 'student', 'parent')),
+  invited_by uuid references auth.users(id) on delete set null,
+  token uuid not null default gen_random_uuid() unique,
+  accepted_by uuid references auth.users(id) on delete set null,
+  accepted_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+create unique index if not exists idx_org_inv_unique_open
+  on public.organization_invitations (organization_id, lower(email))
+  where accepted_at is null;
+
+-- 2.5 Containers (Classes / Courses / Batches / Tracks / Study Goals)
+create table if not exists public.containers (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  code text not null default '',
+  title text not null check (char_length(trim(title)) between 2 and 180),
+  description text not null default '',
+  category text not null default 'General',
+  cohort text not null default '',
+  accent text not null default 'teal' check (accent in ('teal', 'amber', 'cobalt', 'slate')),
+  instructor_id uuid references auth.users(id) on delete set null,
+  published boolean not null default true,
+  price_minor integer not null default 0 check (price_minor >= 0),
+  currency char(3) not null default 'USD' check (currency ~ '^[A-Z]{3}$'),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.6 Modules (Sections inside a Container)
+create table if not exists public.modules (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid not null references public.containers(id) on delete cascade,
+  title text not null check (char_length(trim(title)) between 1 and 180),
+  position integer not null default 0,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.7 Lessons (Video embed URL only — no file uploads in Phase 2A)
+create table if not exists public.lessons (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid not null references public.containers(id) on delete cascade,
+  module_id uuid not null references public.modules(id) on delete cascade,
+  title text not null check (char_length(trim(title)) between 1 and 180),
+  summary text not null default '',
+  lesson_type text not null default 'video' check (lesson_type in ('video', 'reading')),
+  video_embed_url text check (
+    video_embed_url is null
+    or video_embed_url = ''
+    or video_embed_url ~* '^https://'
+  ),
+  duration_seconds integer not null default 0 check (duration_seconds >= 0),
+  position integer not null default 0,
+  checkpoint jsonb,
+  resources jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.8 Enrollments
+create table if not exists public.enrollments (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid not null references public.containers(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  status text not null default 'active' check (status in ('active', 'completed', 'withdrawn')),
+  enrolled_at timestamptz not null default timezone('utc', now()),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now()),
+  unique (container_id, user_id)
+);
+
+-- 2.9 Lesson Progress
+create table if not exists public.lesson_progress (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid not null references public.containers(id) on delete cascade,
+  lesson_id uuid not null references public.lessons(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  completed boolean not null default false,
+  progress_pct integer not null default 0 check (progress_pct between 0 and 100),
+  completed_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now()),
+  unique (lesson_id, user_id)
+);
+
+-- 2.10 Attendance Records
+create table if not exists public.attendance_records (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid not null references public.containers(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  session_date date not null,
+  status text not null check (status in ('present', 'late', 'absent', 'excused')),
+  note text not null default '',
+  marked_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now()),
+  unique (container_id, user_id, session_date)
+);
+
+-- 2.11 Assignments
+create table if not exists public.assignments (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid not null references public.containers(id) on delete cascade,
+  title text not null check (char_length(trim(title)) between 1 and 180),
+  instructions text not null default '',
+  due_at timestamptz,
+  max_score integer not null default 100 check (max_score > 0),
+  created_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.12 Submissions
+create table if not exists public.submissions (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  assignment_id uuid not null references public.assignments(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  body text not null default '',
+  status text not null default 'submitted' check (status in ('draft', 'submitted', 'graded')),
+  score integer check (score is null or score >= 0),
+  feedback text not null default '',
+  submitted_at timestamptz,
+  graded_by uuid references auth.users(id) on delete set null,
+  graded_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now()),
+  unique (assignment_id, user_id)
+);
+
+-- 2.13 Fee Records (Integer minor units + ISO-4217 currency ONLY — zero floats)
+create table if not exists public.fee_records (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid references public.containers(id) on delete set null,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  item_label text not null,
+  amount_minor integer not null check (amount_minor >= 0),
+  currency char(3) not null check (currency ~ '^[A-Z]{3}$'),
+  method text not null default 'manual',
+  provider text not null default 'manual',
+  status text not null default 'pending' check (status in ('pending', 'paid', 'void', 'refunded')),
+  receipt_url text check (receipt_url is null or receipt_url = '' or receipt_url ~* '^https://'),
+  due_at timestamptz,
+  verified_by uuid references auth.users(id) on delete set null,
+  verified_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.14 Certificates (Public read ONLY via verify_certificate RPC)
+create table if not exists public.certificates (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid references public.containers(id) on delete set null,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  verify_id text not null unique,
+  holder_name text not null,
+  course_title text not null,
+  instructor_name text not null default '',
+  issued_at timestamptz not null default timezone('utc', now()),
+  revoked_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.15 Community Posts
+create table if not exists public.community_posts (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid references public.containers(id) on delete cascade,
+  author_id uuid not null references auth.users(id) on delete cascade,
+  tag text not null default 'Discussion',
+  title text not null check (char_length(trim(title)) between 1 and 180),
+  body text not null default '',
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.16 Announcements
+create table if not exists public.announcements (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  container_id uuid references public.containers(id) on delete cascade,
+  author_id uuid not null references auth.users(id) on delete cascade,
+  title text not null check (char_length(trim(title)) between 1 and 180),
+  body text not null default '',
+  pinned boolean not null default false,
+  published_at timestamptz not null default timezone('utc', now()),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.17 Privacy / GDPR Requests (Export & Delete-my-data tracking)
+create table if not exists public.privacy_requests (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid references public.organizations(id) on delete set null,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  request_type text not null check (request_type in ('export', 'delete')),
+  status text not null default 'pending' check (status in ('pending', 'processing', 'completed', 'cancelled')),
+  requested_at timestamptz not null default timezone('utc', now()),
+  completed_at timestamptz,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- -----------------------------------------------------------------------------
+-- 3. Indexes (organization_id + primary lookup columns)
+-- -----------------------------------------------------------------------------
+create index if not exists idx_memberships_org_user on public.memberships (organization_id, user_id);
+create index if not exists idx_memberships_user on public.memberships (user_id);
+create index if not exists idx_org_inv_org on public.organization_invitations (organization_id);
+create index if not exists idx_org_inv_email on public.organization_invitations (lower(email));
+create index if not exists idx_containers_org on public.containers (organization_id, published);
+create index if not exists idx_modules_org_container on public.modules (organization_id, container_id, position);
+create index if not exists idx_lessons_org_container on public.lessons (organization_id, container_id, module_id, position);
+create index if not exists idx_enrollments_org_user on public.enrollments (organization_id, user_id);
+create index if not exists idx_enrollments_org_container on public.enrollments (organization_id, container_id);
+create index if not exists idx_progress_org_user on public.lesson_progress (organization_id, user_id);
+create index if not exists idx_progress_org_lesson on public.lesson_progress (organization_id, lesson_id);
+create index if not exists idx_attendance_org_date on public.attendance_records (organization_id, container_id, session_date);
+create index if not exists idx_attendance_org_user on public.attendance_records (organization_id, user_id);
+create index if not exists idx_assignments_org_container on public.assignments (organization_id, container_id);
+create index if not exists idx_submissions_org_assign on public.submissions (organization_id, assignment_id);
+create index if not exists idx_submissions_org_user on public.submissions (organization_id, user_id);
+create index if not exists idx_fees_org_status on public.fee_records (organization_id, status);
+create index if not exists idx_fees_org_user on public.fee_records (organization_id, user_id);
+create index if not exists idx_certs_org_user on public.certificates (organization_id, user_id);
+create index if not exists idx_community_org_created on public.community_posts (organization_id, created_at desc);
+create index if not exists idx_announcements_org_pub on public.announcements (organization_id, pinned desc, published_at desc);
+create index if not exists idx_privacy_user on public.privacy_requests (user_id, requested_at desc);
+
+-- -----------------------------------------------------------------------------
+-- 4. updated_at Triggers on all tables
+-- -----------------------------------------------------------------------------
+do $$
+declare
+  tbl text;
+begin
+  foreach tbl in array array[
+    'profiles', 'organizations', 'memberships', 'organization_invitations',
+    'containers', 'modules', 'lessons', 'enrollments', 'lesson_progress',
+    'attendance_records', 'assignments', 'submissions', 'fee_records',
+    'certificates', 'community_posts', 'announcements', 'privacy_requests'
+  ] loop
+    execute format('drop trigger if exists trg_%I_updated_at on public.%I', tbl, tbl);
+    execute format(
+      'create trigger trg_%I_updated_at before update on public.%I for each row execute function public.set_updated_at()',
+      tbl, tbl
+    );
+  end loop;
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- 5. Integrity Guards (Prevent cross-org FK mismatch & student self-grading)
+-- -----------------------------------------------------------------------------
+create or replace function public.guard_same_org_module()
+returns trigger language plpgsql as $$
+begin
+  if not exists (
+    select 1 from public.containers c
+    where c.id = new.container_id and c.organization_id = new.organization_id
+  ) then
+    raise exception 'container_id does not belong to organization_id';
+  end if;
+  return new;
+end; $$;
+
+drop trigger if exists trg_modules_same_org on public.modules;
+create trigger trg_modules_same_org before insert or update on public.modules
+  for each row execute function public.guard_same_org_module();
+
+create or replace function public.guard_same_org_lesson()
+returns trigger language plpgsql as $$
+begin
+  if not exists (
+    select 1 from public.modules m
+    where m.id = new.module_id
+      and m.container_id = new.container_id
+      and m.organization_id = new.organization_id
+  ) then
+    raise exception 'module/container/organization mismatch on lesson';
+  end if;
+  return new;
+end; $$;
+
+drop trigger if exists trg_lessons_same_org on public.lessons;
+create trigger trg_lessons_same_org before insert or update on public.lessons
+  for each row execute function public.guard_same_org_lesson();
+
+create or replace function public.guard_same_org_progress()
+returns trigger language plpgsql as $$
+begin
+  if not exists (
+    select 1 from public.lessons l
+    where l.id = new.lesson_id
+      and l.container_id = new.container_id
+      and l.organization_id = new.organization_id
+  ) then
+    raise exception 'lesson/container/organization mismatch on lesson_progress';
+  end if;
+  return new;
+end; $$;
+
+drop trigger if exists trg_progress_same_org on public.lesson_progress;
+create trigger trg_progress_same_org before insert or update on public.lesson_progress
+  for each row execute function public.guard_same_org_progress();
+
+-- Auto-create profile when a new Supabase Auth user signs up
+create or replace function public.handle_new_auth_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.profiles (id, email, full_name, locale, timezone)
+  values (
+    new.id,
+    lower(new.email),
+    coalesce(new.raw_user_meta_data->>'full_name', split_part(new.email, '@', 1)),
+    coalesce(new.raw_user_meta_data->>'locale', 'en'),
+    coalesce(new.raw_user_meta_data->>'timezone', 'UTC')
+  )
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_auth_user();
+
+-- -----------------------------------------------------------------------------
+-- 6. SECURITY DEFINER Authorization Helpers (prevent RLS recursion)
+-- -----------------------------------------------------------------------------
+create or replace function public.is_org_member(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.memberships m
+    where m.organization_id = p_org_id
+      and m.user_id = auth.uid()
+      and m.status = 'active'
+  );
+$$;
+
+create or replace function public.has_org_role(p_org_id uuid, p_roles text[])
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.memberships m
+    where m.organization_id = p_org_id
+      and m.user_id = auth.uid()
+      and m.status = 'active'
+      and m.role = any(p_roles)
+  );
+$$;
+
+create or replace function public.is_org_staff(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.has_org_role(p_org_id, array['owner', 'admin', 'teacher']);
+$$;
+
+create or replace function public.is_org_admin(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.has_org_role(p_org_id, array['owner', 'admin']);
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 7. Guard Submission Grading Fields (even if student submits UPDATE)
+-- -----------------------------------------------------------------------------
+create or replace function public.guard_submission_grading()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is not null and not public.is_org_staff(new.organization_id) then
+    if tg_op = 'INSERT' then
+      new.score = null;
+      new.feedback = '';
+      new.graded_by = null;
+      new.graded_at = null;
+      if new.status = 'graded' then
+        raise exception 'students cannot mark submissions as graded';
+      end if;
+    elsif tg_op = 'UPDATE' then
+      if new.score is distinct from old.score
+         or new.feedback is distinct from old.feedback
+         or new.graded_by is distinct from old.graded_by
+         or new.graded_at is distinct from old.graded_at
+         or new.status = 'graded' then
+        raise exception 'only teaching staff can grade submissions';
+      end if;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_submissions_guard on public.submissions;
+create trigger trg_submissions_guard before insert or update on public.submissions
+  for each row execute function public.guard_submission_grading();
+
+-- -----------------------------------------------------------------------------
+-- 8. Application RPCs (Least-Privilege Entry Points)
+-- -----------------------------------------------------------------------------
+
+-- 8.1 Create organization + attach creator as owner atomically
+create or replace function public.create_organization_with_owner(
+  p_name text,
+  p_mode text,
+  p_country char(2) default 'US',
+  p_currency char(3) default 'USD',
+  p_timezone text default 'UTC',
+  p_default_locale text default 'en',
+  p_enabled_modules jsonb default null
+)
+returns public.organizations
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_org public.organizations;
+begin
+  if auth.uid() is null then
+    raise exception 'authentication required';
+  end if;
+
+  insert into public.organizations (
+    name, mode, country, currency, timezone, default_locale,
+    enabled_modules, created_by
+  )
+  values (
+    trim(p_name),
+    p_mode,
+    upper(p_country),
+    upper(p_currency),
+    coalesce(nullif(trim(p_timezone), ''), 'UTC'),
+    coalesce(nullif(trim(p_default_locale), ''), 'en'),
+    coalesce(p_enabled_modules, '{}'::jsonb),
+    auth.uid()
+  )
+  returning * into v_org;
+
+  insert into public.memberships (organization_id, user_id, role, status)
+  values (v_org.id, auth.uid(), 'owner', 'active');
+
+  return v_org;
+end;
+$$;
+
+-- 8.2 Invite or immediately attach a member by email (owner/admin only)
+create or replace function public.invite_org_member(
+  p_org_id uuid,
+  p_email text,
+  p_role text default 'student',
+  p_container_id uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_email text := lower(trim(p_email));
+  v_existing_user uuid;
+  v_inv_id uuid;
+begin
+  if not public.is_org_admin(p_org_id) then
+    raise exception 'only organization owners or admins can invite members';
+  end if;
+  if p_role not in ('admin', 'teacher', 'student', 'parent') then
+    raise exception 'invalid role';
+  end if;
+  if p_container_id is not null and not exists (
+    select 1 from public.containers c where c.id = p_container_id and c.organization_id = p_org_id
+  ) then
+    raise exception 'container does not belong to this organization';
+  end if;
+
+  select id into v_existing_user from auth.users where lower(email) = v_email limit 1;
+
+  if v_existing_user is not null then
+    insert into public.memberships (organization_id, user_id, role, status)
+    values (p_org_id, v_existing_user, p_role, 'active')
+    on conflict (organization_id, user_id) do update set role = excluded.role, status = 'active';
+
+    if p_container_id is not null then
+      insert into public.enrollments (organization_id, container_id, user_id, status)
+      values (p_org_id, p_container_id, v_existing_user, 'active')
+      on conflict (container_id, user_id) do nothing;
+    end if;
+
+    return jsonb_build_object('status', 'added', 'email', v_email, 'role', p_role, 'user_id', v_existing_user);
+  end if;
+
+  insert into public.organization_invitations (organization_id, email, role, invited_by)
+  values (p_org_id, v_email, p_role, auth.uid())
+  on conflict (organization_id, lower(email)) where accepted_at is null
+  do update set role = excluded.role, updated_at = timezone('utc', now())
+  returning id into v_inv_id;
+
+  return jsonb_build_object('status', 'invited', 'email', v_email, 'role', p_role, 'invitation_id', v_inv_id);
+end;
+$$;
+
+-- 8.3 Accept pending invitations matching the signed-in user's email
+create or replace function public.accept_my_invitations()
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_email text;
+  v_count integer := 0;
+  v_inv record;
+begin
+  if auth.uid() is null then
+    return 0;
+  end if;
+  select lower(email) into v_email from auth.users where id = auth.uid();
+  if v_email is null then
+    return 0;
+  end if;
+
+  for v_inv in
+    select * from public.organization_invitations
+    where lower(email) = v_email and accepted_at is null
+  loop
+    insert into public.memberships (organization_id, user_id, role, status)
+    values (v_inv.organization_id, auth.uid(), v_inv.role, 'active')
+    on conflict (organization_id, user_id) do nothing;
+
+    update public.organization_invitations
+    set accepted_by = auth.uid(), accepted_at = timezone('utc', now())
+    where id = v_inv.id;
+
+    v_count := v_count + 1;
+  end loop;
+
+  return v_count;
+end;
+$$;
+
+-- 8.4 Public Read-Only Certificate Verification RPC (exposes minimal fields ONLY)
+create or replace function public.verify_certificate(p_verify_id text)
+returns table (
+  verify_id text,
+  holder_name text,
+  course_title text,
+  issued_at timestamptz,
+  is_valid boolean
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    c.verify_id,
+    c.holder_name,
+    c.course_title,
+    c.issued_at,
+    (c.revoked_at is null) as is_valid
+  from public.certificates c
+  where c.verify_id = trim(p_verify_id)
+  limit 1;
+$$;
+
+-- 8.5 Privacy: Export My Own Data (JSONB)
+create or replace function public.export_my_data()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'authentication required';
+  end if;
+
+  return jsonb_build_object(
+    'exported_at_utc', timezone('utc', now()),
+    'profile', (select to_jsonb(p) from public.profiles p where p.id = auth.uid()),
+    'memberships', coalesce((select jsonb_agg(to_jsonb(m)) from public.memberships m where m.user_id = auth.uid()), '[]'::jsonb),
+    'enrollments', coalesce((select jsonb_agg(to_jsonb(e)) from public.enrollments e where e.user_id = auth.uid()), '[]'::jsonb),
+    'lesson_progress', coalesce((select jsonb_agg(to_jsonb(lp)) from public.lesson_progress lp where lp.user_id = auth.uid()), '[]'::jsonb),
+    'attendance_records', coalesce((select jsonb_agg(to_jsonb(ar)) from public.attendance_records ar where ar.user_id = auth.uid()), '[]'::jsonb),
+    'submissions', coalesce((select jsonb_agg(to_jsonb(s)) from public.submissions s where s.user_id = auth.uid()), '[]'::jsonb),
+    'fee_records', coalesce((select jsonb_agg(to_jsonb(f)) from public.fee_records f where f.user_id = auth.uid()), '[]'::jsonb),
+    'certificates', coalesce((select jsonb_agg(to_jsonb(c)) from public.certificates c where c.user_id = auth.uid()), '[]'::jsonb)
+  );
+end;
+$$;
+
+-- 8.6 Privacy: Request Delete My Data
+create or replace function public.request_delete_my_data()
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_req_id uuid;
+begin
+  if auth.uid() is null then
+    raise exception 'authentication required';
+  end if;
+
+  update public.profiles
+  set deletion_requested_at = timezone('utc', now())
+  where id = auth.uid();
+
+  insert into public.privacy_requests (user_id, request_type, status)
+  values (auth.uid(), 'delete', 'pending')
+  returning id into v_req_id;
+
+  return v_req_id;
+end;
+$$;
+
+-- Restrict RPC execute grants cleanly
+revoke all on function public.verify_certificate(text) from public;
+grant execute on function public.verify_certificate(text) to anon, authenticated;
+revoke all on table public.certificates from anon;
+
+revoke all on function public.create_organization_with_owner(text, text, char, char, text, text, jsonb) from public;
+grant execute on function public.create_organization_with_owner(text, text, char, char, text, text, jsonb) to authenticated;
+
+revoke all on function public.invite_org_member(uuid, text, text, uuid) from public;
+grant execute on function public.invite_org_member(uuid, text, text, uuid) to authenticated;
+
+revoke all on function public.accept_my_invitations() from public;
+grant execute on function public.accept_my_invitations() to authenticated;
+
+revoke all on function public.export_my_data() from public;
+grant execute on function public.export_my_data() to authenticated;
+
+revoke all on function public.request_delete_my_data() from public;
+grant execute on function public.request_delete_my_data() to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- 9. Row Level Security (ENABLE on EVERY table + strict tenant/role policies)
+-- -----------------------------------------------------------------------------
+alter table public.profiles enable row level security;
+alter table public.organizations enable row level security;
+alter table public.memberships enable row level security;
+alter table public.organization_invitations enable row level security;
+alter table public.containers enable row level security;
+alter table public.modules enable row level security;
+alter table public.lessons enable row level security;
+alter table public.enrollments enable row level security;
+alter table public.lesson_progress enable row level security;
+alter table public.attendance_records enable row level security;
+alter table public.assignments enable row level security;
+alter table public.submissions enable row level security;
+alter table public.fee_records enable row level security;
+alter table public.certificates enable row level security;
+alter table public.community_posts enable row level security;
+alter table public.announcements enable row level security;
+alter table public.privacy_requests enable row level security;
+
+-- 9.1 profiles
+drop policy if exists profiles_select_own_or_shared_org on public.profiles;
+create policy profiles_select_own_or_shared_org on public.profiles
+  for select using (
+    id = auth.uid()
+    or exists (
+      select 1 from public.memberships m_me
+      join public.memberships m_them on m_them.organization_id = m_me.organization_id
+      where m_me.user_id = auth.uid()
+        and m_me.role in ('owner', 'admin', 'teacher')
+        and m_them.user_id = profiles.id
+        and m_me.status = 'active'
+        and m_them.status = 'active'
+    )
+  );
+
+drop policy if exists profiles_update_own on public.profiles;
+create policy profiles_update_own on public.profiles
+  for update using (id = auth.uid()) with check (id = auth.uid());
+
+-- 9.2 organizations (INSERT via create_organization_with_owner RPC only)
+drop policy if exists orgs_select_member on public.organizations;
+create policy orgs_select_member on public.organizations
+  for select using (public.is_org_member(id));
+
+drop policy if exists orgs_update_admin on public.organizations;
+create policy orgs_update_admin on public.organizations
+  for update using (public.is_org_admin(id)) with check (public.is_org_admin(id));
+
+drop policy if exists orgs_delete_owner on public.organizations;
+create policy orgs_delete_owner on public.organizations
+  for delete using (public.has_org_role(id, array['owner']));
+
+-- 9.3 memberships (admins manage; members can read own or staff read org roster)
+drop policy if exists memberships_select on public.memberships;
+create policy memberships_select on public.memberships
+  for select using (user_id = auth.uid() or public.is_org_staff(organization_id));
+
+drop policy if exists memberships_insert_admin on public.memberships;
+create policy memberships_insert_admin on public.memberships
+  for insert with check (public.is_org_admin(organization_id) and role <> 'owner');
+
+drop policy if exists memberships_update_admin on public.memberships;
+create policy memberships_update_admin on public.memberships
+  for update using (public.is_org_admin(organization_id))
+  with check (public.is_org_admin(organization_id) and role <> 'owner');
+
+drop policy if exists memberships_delete_admin on public.memberships;
+create policy memberships_delete_admin on public.memberships
+  for delete using (public.is_org_admin(organization_id) and role <> 'owner');
+
+-- 9.4 organization_invitations (admin only)
+drop policy if exists inv_select_admin on public.organization_invitations;
+create policy inv_select_admin on public.organization_invitations
+  for select using (public.is_org_admin(organization_id));
+
+drop policy if exists inv_insert_admin on public.organization_invitations;
+create policy inv_insert_admin on public.organization_invitations
+  for insert with check (public.is_org_admin(organization_id));
+
+drop policy if exists inv_delete_admin on public.organization_invitations;
+create policy inv_delete_admin on public.organization_invitations
+  for delete using (public.is_org_admin(organization_id));
+
+-- 9.5 containers (members read published; staff read all & manage)
+drop policy if exists containers_select on public.containers;
+create policy containers_select on public.containers
+  for select using (
+    public.is_org_staff(organization_id)
+    or (public.is_org_member(organization_id) and published = true)
+  );
+
+drop policy if exists containers_insert_staff on public.containers;
+create policy containers_insert_staff on public.containers
+  for insert with check (public.is_org_staff(organization_id));
+
+drop policy if exists containers_update_staff on public.containers;
+create policy containers_update_staff on public.containers
+  for update using (public.is_org_staff(organization_id))
+  with check (public.is_org_staff(organization_id));
+
+drop policy if exists containers_delete_admin on public.containers;
+create policy containers_delete_admin on public.containers
+  for delete using (public.is_org_admin(organization_id));
+
+-- 9.6 modules (members read; staff manage)
+drop policy if exists modules_select on public.modules;
+create policy modules_select on public.modules
+  for select using (public.is_org_member(organization_id));
+
+drop policy if exists modules_write_staff on public.modules;
+create policy modules_write_staff on public.modules
+  for all using (public.is_org_staff(organization_id))
+  with check (public.is_org_staff(organization_id));
+
+-- 9.7 lessons (members read; staff manage)
+drop policy if exists lessons_select on public.lessons;
+create policy lessons_select on public.lessons
+  for select using (public.is_org_member(organization_id));
+
+drop policy if exists lessons_write_staff on public.lessons;
+create policy lessons_write_staff on public.lessons
+  for all using (public.is_org_staff(organization_id))
+  with check (public.is_org_staff(organization_id));
+
+-- 9.8 enrollments (student reads own; staff reads & manages org)
+drop policy if exists enrollments_select on public.enrollments;
+create policy enrollments_select on public.enrollments
+  for select using (
+    public.is_org_staff(organization_id)
+    or (user_id = auth.uid() and public.is_org_member(organization_id))
+  );
+
+drop policy if exists enrollments_write_staff on public.enrollments;
+create policy enrollments_write_staff on public.enrollments
+  for all using (public.is_org_staff(organization_id))
+  with check (public.is_org_staff(organization_id));
+
+-- 9.9 lesson_progress (student manages OWN row only; staff reads ALL in org)
+drop policy if exists progress_select on public.lesson_progress;
+create policy progress_select on public.lesson_progress
+  for select using (
+    public.is_org_staff(organization_id)
+    or (user_id = auth.uid() and public.is_org_member(organization_id))
+  );
+
+drop policy if exists progress_insert_own on public.lesson_progress;
+create policy progress_insert_own on public.lesson_progress
+  for insert with check (user_id = auth.uid() and public.is_org_member(organization_id));
+
+drop policy if exists progress_update_own on public.lesson_progress;
+create policy progress_update_own on public.lesson_progress
+  for update using (user_id = auth.uid() and public.is_org_member(organization_id))
+  with check (user_id = auth.uid() and public.is_org_member(organization_id));
+
+-- 9.10 attendance_records (student reads own; staff reads & marks org)
+drop policy if exists attendance_select on public.attendance_records;
+create policy attendance_select on public.attendance_records
+  for select using (
+    public.is_org_staff(organization_id)
+    or (user_id = auth.uid() and public.is_org_member(organization_id))
+  );
+
+drop policy if exists attendance_write_staff on public.attendance_records;
+create policy attendance_write_staff on public.attendance_records
+  for all using (public.is_org_staff(organization_id))
+  with check (public.is_org_staff(organization_id));
+
+-- 9.11 assignments (members read; staff manage)
+drop policy if exists assignments_select on public.assignments;
+create policy assignments_select on public.assignments
+  for select using (public.is_org_member(organization_id));
+
+drop policy if exists assignments_write_staff on public.assignments;
+create policy assignments_write_staff on public.assignments
+  for all using (public.is_org_staff(organization_id))
+  with check (public.is_org_staff(organization_id));
+
+-- 9.12 submissions (student writes own non-graded fields; staff reads & grades)
+drop policy if exists submissions_select on public.submissions;
+create policy submissions_select on public.submissions
+  for select using (
+    public.is_org_staff(organization_id)
+    or (user_id = auth.uid() and public.is_org_member(organization_id))
+  );
+
+drop policy if exists submissions_insert_own on public.submissions;
+create policy submissions_insert_own on public.submissions
+  for insert with check (user_id = auth.uid() and public.is_org_member(organization_id));
+
+drop policy if exists submissions_update_own_or_staff on public.submissions;
+create policy submissions_update_own_or_staff on public.submissions
+  for update using (
+    public.is_org_staff(organization_id)
+    or (user_id = auth.uid() and public.is_org_member(organization_id) and status <> 'graded')
+  )
+  with check (
+    public.is_org_staff(organization_id)
+    or (user_id = auth.uid() and public.is_org_member(organization_id))
+  );
+
+-- 9.13 fee_records (student reads own; owner/admin ONLY write/verify!)
+drop policy if exists fees_select on public.fee_records;
+create policy fees_select on public.fee_records
+  for select using (
+    public.is_org_admin(organization_id)
+    or (user_id = auth.uid() and public.is_org_member(organization_id))
+  );
+
+drop policy if exists fees_write_admin on public.fee_records;
+create policy fees_write_admin on public.fee_records
+  for all using (public.is_org_admin(organization_id))
+  with check (public.is_org_admin(organization_id));
+
+-- 9.14 certificates (NO public SELECT! Public uses verify_certificate RPC only)
+drop policy if exists certs_select on public.certificates;
+create policy certs_select on public.certificates
+  for select using (
+    public.is_org_staff(organization_id)
+    or (user_id = auth.uid() and public.is_org_member(organization_id))
+  );
+
+drop policy if exists certs_write_staff on public.certificates;
+create policy certs_write_staff on public.certificates
+  for all using (public.is_org_staff(organization_id))
+  with check (public.is_org_staff(organization_id));
+
+-- 9.15 community_posts (org members read & post own; author/admin edit/delete)
+drop policy if exists community_select on public.community_posts;
+create policy community_select on public.community_posts
+  for select using (public.is_org_member(organization_id));
+
+drop policy if exists community_insert on public.community_posts;
+create policy community_insert on public.community_posts
+  for insert with check (author_id = auth.uid() and public.is_org_member(organization_id));
+
+drop policy if exists community_update on public.community_posts;
+create policy community_update on public.community_posts
+  for update using (author_id = auth.uid() or public.is_org_admin(organization_id))
+  with check (public.is_org_member(organization_id));
+
+drop policy if exists community_delete on public.community_posts;
+create policy community_delete on public.community_posts
+  for delete using (author_id = auth.uid() or public.is_org_admin(organization_id));
+
+-- 9.16 announcements (org members read; staff write)
+drop policy if exists announcements_select on public.announcements;
+create policy announcements_select on public.announcements
+  for select using (public.is_org_member(organization_id));
+
+drop policy if exists announcements_write_staff on public.announcements;
+create policy announcements_write_staff on public.announcements
+  for all using (public.is_org_staff(organization_id))
+  with check (public.is_org_staff(organization_id));
+
+-- 9.17 privacy_requests (user sees & creates own only)
+drop policy if exists privacy_select_own on public.privacy_requests;
+create policy privacy_select_own on public.privacy_requests
+  for select using (user_id = auth.uid());
+
+drop policy if exists privacy_insert_own on public.privacy_requests;
+create policy privacy_insert_own on public.privacy_requests
+  for insert with check (user_id = auth.uid());

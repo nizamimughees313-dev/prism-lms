@@ -1,0 +1,543 @@
+/* Prism Universal LMS — Single Data-Service Layer (Supabase + Offline Mock Fallback)
+ * All UI reads/writes MUST go through window.PrismDB.
+ * Zero direct localStorage access is permitted inside app.js.
+ */
+(() => {
+  const MOCK_STATE_KEY = 'prism_lms_state_v2';
+  const CFG_STORAGE_KEY = 'prism_supabase_cfg_v1';
+
+  let client = null;
+  let activeConfig = resolveConfig();
+
+  function safeParse(raw, fallback) {
+    try {
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function resolveConfig() {
+    const fileCfg = window.PRISM_CONFIG || {};
+    const saved = safeParse(localStorage.getItem(CFG_STORAGE_KEY), {});
+    const supabaseUrl = String(saved.supabaseUrl || fileCfg.supabaseUrl || '').trim().replace(/\/+$/, '');
+    const supabaseAnonKey = String(saved.supabaseAnonKey || fileCfg.supabaseAnonKey || '').trim();
+    return { supabaseUrl, supabaseAnonKey };
+  }
+
+  function initClient() {
+    client = null;
+    if (
+      activeConfig.supabaseUrl &&
+      activeConfig.supabaseAnonKey &&
+      /^https:\/\//i.test(activeConfig.supabaseUrl) &&
+      window.supabase &&
+      typeof window.supabase.createClient === 'function'
+    ) {
+      // Guard: refuse obvious service_role JWTs pasted by mistake
+      if (isServiceRoleKey(activeConfig.supabaseAnonKey)) {
+        console.error('PrismDB blocked a service_role key in frontend config. Use ONLY the public anon key.');
+        activeConfig = { supabaseUrl: '', supabaseAnonKey: '' };
+        return;
+      }
+      client = window.supabase.createClient(activeConfig.supabaseUrl, activeConfig.supabaseAnonKey, {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+          detectSessionInUrl: false,
+        },
+      });
+    }
+  }
+
+  function isServiceRoleKey(jwt) {
+    try {
+      const parts = String(jwt).split('.');
+      if (parts.length !== 3) return false;
+      const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+      return payload && payload.role === 'service_role';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  initClient();
+
+  /* ---------------- Global-Ready Utilities ---------------- */
+
+  const ZERO_DEC_CURRENCIES = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
+  const THREE_DEC_CURRENCIES = new Set(['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND']);
+
+  function minorUnitDigits(iso) {
+    if (ZERO_DEC_CURRENCIES.has(iso)) return 0;
+    if (THREE_DEC_CURRENCIES.has(iso)) return 3;
+    return 2;
+  }
+
+  /** Format integer minor units (e.g. 4900 + 'USD' => '$49.00', 1250000 + 'PKR' => 'PKR 12,500') */
+  function formatMoney(amountMinor, currency = 'USD', locale = 'en') {
+    const iso = String(currency || 'USD').toUpperCase();
+    const digits = minorUnitDigits(iso);
+    const intMinor = Number.isFinite(Number(amountMinor)) ? Math.round(Number(amountMinor)) : 0;
+    const major = intMinor / Math.pow(10, digits);
+    try {
+      return new Intl.NumberFormat(locale === 'ur' ? 'ur-PK' : locale, {
+        style: 'currency',
+        currency: iso,
+        minimumFractionDigits: digits === 0 ? 0 : (major % 1 === 0 && iso === 'PKR' ? 0 : digits),
+        maximumFractionDigits: digits,
+      }).format(major);
+    } catch (_) {
+      return `${iso} ${major.toFixed(digits)}`;
+    }
+  }
+
+  /** Display a UTC ISO timestamp in the organization/user IANA timezone */
+  function formatUtcInTz(isoUtc, timezone = 'UTC', locale = 'en') {
+    if (!isoUtc) return '';
+    try {
+      const d = new Date(isoUtc);
+      return new Intl.DateTimeFormat(locale === 'ur' ? 'ur-PK' : locale, {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: timezone || 'UTC',
+      }).format(d);
+    } catch (_) {
+      return String(isoUtc);
+    }
+  }
+
+  /** Detect user browser IANA timezone safely */
+  function detectTimezone() {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch (_) {
+      return 'UTC';
+    }
+  }
+
+  /** Validate & convert YouTube/Vimeo links to safe HTTPS embed URLs (no uploads in Phase 2A) */
+  function normalizeVideoEmbedUrl(rawUrl) {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return '';
+    let u;
+    try {
+      u = new URL(raw);
+    } catch (_) {
+      throw new Error('INVALID_EMBED_URL');
+    }
+    if (u.protocol !== 'https:') throw new Error('INVALID_EMBED_URL');
+    const host = u.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      if (u.pathname.startsWith('/embed/')) return u.toString();
+      const v = u.searchParams.get('v');
+      if (v && /^[\w-]{6,20}$/.test(v)) return `https://www.youtube.com/embed/${v}`;
+    }
+    if (host === 'youtu.be') {
+      const id = u.pathname.replace(/^\//, '').split('/')[0];
+      if (id && /^[\w-]{6,20}$/.test(id)) return `https://www.youtube.com/embed/${id}`;
+    }
+    if (host === 'vimeo.com') {
+      const id = u.pathname.replace(/^\//, '').split('/')[0];
+      if (id && /^\d+$/.test(id)) return `https://player.vimeo.com/video/${id}`;
+    }
+    if (host === 'player.vimeo.com' && u.pathname.startsWith('/video/')) {
+      return u.toString();
+    }
+    throw new Error('INVALID_EMBED_URL');
+  }
+
+  function formatDuration(seconds) {
+    const s = Math.max(0, Math.round(Number(seconds) || 0));
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+
+  function parseDurationToSeconds(text) {
+    const parts = String(text || '').trim().split(':').map(Number);
+    if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+      return Math.max(0, parts[0] * 60 + parts[1]);
+    }
+    return 600;
+  }
+
+  /* ---------------- Runtime Connection Management ---------------- */
+
+  function isSupabaseMode() {
+    return client !== null;
+  }
+
+  function getConfigSummary() {
+    return {
+      mode: isSupabaseMode() ? 'supabase' : 'mock',
+      supabaseUrl: activeConfig.supabaseUrl,
+      hasAnonKey: Boolean(activeConfig.supabaseAnonKey),
+    };
+  }
+
+  function saveRuntimeConfig({ supabaseUrl, supabaseAnonKey }) {
+    const cleanUrl = String(supabaseUrl || '').trim().replace(/\/+$/, '');
+    const cleanKey = String(supabaseAnonKey || '').trim();
+    if (cleanKey && isServiceRoleKey(cleanKey)) {
+      throw new Error('SERVICE_ROLE_FORBIDDEN');
+    }
+    if (cleanUrl && !/^https:\/\//i.test(cleanUrl)) {
+      throw new Error('INVALID_SUPABASE_URL');
+    }
+    activeConfig = { supabaseUrl: cleanUrl, supabaseAnonKey: cleanKey };
+    localStorage.setItem(CFG_STORAGE_KEY, JSON.stringify(activeConfig));
+    initClient();
+    return getConfigSummary();
+  }
+
+  function clearRuntimeConfig() {
+    localStorage.removeItem(CFG_STORAGE_KEY);
+    activeConfig = resolveConfig();
+    initClient();
+    return getConfigSummary();
+  }
+
+  /* ---------------- Mock Storage (sole localStorage gateway) ---------------- */
+
+  const mock = {
+    loadState() {
+      return safeParse(localStorage.getItem(MOCK_STATE_KEY), null);
+    },
+    saveState(state) {
+      try {
+        localStorage.setItem(MOCK_STATE_KEY, JSON.stringify(state));
+      } catch (_) {}
+    },
+    clearState() {
+      localStorage.removeItem(MOCK_STATE_KEY);
+    },
+  };
+
+  /* ---------------- Auth & Profile (Supabase Mode) ---------------- */
+
+  async function getSession() {
+    if (!client) return null;
+    const { data, error } = await client.auth.getSession();
+    if (error) throw error;
+    return data.session;
+  }
+
+  function onAuthStateChange(callback) {
+    if (!client) return { unsubscribe: () => {} };
+    const { data } = client.auth.onAuthStateChange((event, session) => {
+      callback(event, session);
+    });
+    return data.subscription;
+  }
+
+  async function signUp({ email, password, fullName, locale, timezone }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client.auth.signUp({
+      email: String(email).trim().toLowerCase(),
+      password,
+      options: {
+        data: {
+          full_name: String(fullName || '').trim(),
+          locale: locale || 'en',
+          timezone: timezone || detectTimezone(),
+        },
+      },
+    });
+    if (error) throw error;
+    if (data.session) {
+      await acceptPendingInvites().catch(() => 0);
+    }
+    return data;
+  }
+
+  async function signIn({ email, password }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client.auth.signInWithPassword({
+      email: String(email).trim().toLowerCase(),
+      password,
+    });
+    if (error) throw error;
+    await acceptPendingInvites().catch(() => 0);
+    return data;
+  }
+
+  async function signOut() {
+    if (!client) return;
+    const { error } = await client.auth.signOut();
+    if (error) throw error;
+  }
+
+  async function getMyProfile() {
+    if (!client) return null;
+    const session = await getSession();
+    if (!session) return null;
+    const { data, error } = await client
+      .from('profiles')
+      .select('id, email, full_name, locale, timezone, deletion_requested_at')
+      .eq('id', session.user.id)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  }
+
+  /* ---------------- Organizations & Memberships ---------------- */
+
+  async function acceptPendingInvites() {
+    if (!client) return 0;
+    const { data, error } = await client.rpc('accept_my_invitations');
+    if (error) throw error;
+    return data || 0;
+  }
+
+  async function listMyOrganizations() {
+    if (!client) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('memberships')
+      .select(`
+        role,
+        status,
+        organization:organizations (
+          id, name, mode, country, currency, timezone, default_locale, enabled_modules, created_at
+        )
+      `)
+      .eq('user_id', session.user.id)
+      .eq('status', 'active');
+    if (error) throw error;
+    return (data || [])
+      .filter((row) => row.organization)
+      .map((row) => ({ ...row.organization, role: row.role }));
+  }
+
+  async function createOrganization({ name, mode, country, currency, timezone, defaultLocale, enabledModules }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client.rpc('create_organization_with_owner', {
+      p_name: name,
+      p_mode: mode,
+      p_country: String(country || 'US').toUpperCase(),
+      p_currency: String(currency || 'USD').toUpperCase(),
+      p_timezone: timezone || detectTimezone(),
+      p_default_locale: defaultLocale || 'en',
+      p_enabled_modules: enabledModules || {},
+    });
+    if (error) throw error;
+    return data;
+  }
+
+  async function updateOrganizationModules(orgId, enabledModules) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client
+      .from('organizations')
+      .update({ enabled_modules: enabledModules })
+      .eq('id', orgId)
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function inviteMember({ orgId, email, role = 'student', containerId = null }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client.rpc('invite_org_member', {
+      p_org_id: orgId,
+      p_email: String(email).trim().toLowerCase(),
+      p_role: role,
+      p_container_id: containerId || null,
+    });
+    if (error) throw error;
+    return data;
+  }
+
+  async function listMembers(orgId) {
+    if (!client) return [];
+    const { data, error } = await client
+      .from('memberships')
+      .select('user_id, role, status, created_at')
+      .eq('organization_id', orgId);
+    if (error) throw error;
+    if (!data || !data.length) return [];
+    const ids = data.map((m) => m.user_id);
+    const { data: profiles } = await client
+      .from('profiles')
+      .select('id, email, full_name')
+      .in('id', ids);
+    const map = {};
+    (profiles || []).forEach((p) => { map[p.id] = p; });
+    return data.map((m) => ({
+      ...m,
+      email: map[m.user_id]?.email || '',
+      full_name: map[m.user_id]?.full_name || '',
+    }));
+  }
+
+  /* ---------------- Vertical Slice: Containers, Modules, Lessons, Progress ---------------- */
+
+  async function loadWorkspaceSlice(orgId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const [containersRes, modulesRes, lessonsRes, progressRes, enrollRes] = await Promise.all([
+      client.from('containers').select('*').eq('organization_id', orgId).order('created_at', { ascending: false }),
+      client.from('modules').select('*').eq('organization_id', orgId).order('position', { ascending: true }),
+      client.from('lessons').select('*').eq('organization_id', orgId).order('position', { ascending: true }),
+      client.from('lesson_progress').select('*').eq('organization_id', orgId),
+      client.from('enrollments').select('*').eq('organization_id', orgId),
+    ]);
+    for (const r of [containersRes, modulesRes, lessonsRes, progressRes, enrollRes]) {
+      if (r.error) throw r.error;
+    }
+    return {
+      containers: containersRes.data || [],
+      modules: modulesRes.data || [],
+      lessons: lessonsRes.data || [],
+      progress: progressRes.data || [],
+      enrollments: enrollRes.data || [],
+    };
+  }
+
+  async function createContainer(orgId, payload) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    const { data, error } = await client
+      .from('containers')
+      .insert({
+        organization_id: orgId,
+        code: payload.code || '',
+        title: payload.title,
+        description: payload.description || '',
+        category: payload.category || 'General',
+        cohort: payload.cohort || '',
+        accent: payload.accent || 'teal',
+        instructor_id: session ? session.user.id : null,
+        published: true,
+        price_minor: Number.isFinite(Number(payload.priceMinor)) ? Math.round(Number(payload.priceMinor)) : 0,
+        currency: String(payload.currency || 'USD').toUpperCase(),
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function createModule(orgId, containerId, title, position = 0) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client
+      .from('modules')
+      .insert({
+        organization_id: orgId,
+        container_id: containerId,
+        title,
+        position,
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function createLesson(orgId, containerId, moduleId, payload) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const safeEmbed = payload.videoEmbedUrl ? normalizeVideoEmbedUrl(payload.videoEmbedUrl) : null;
+    const { data, error } = await client
+      .from('lessons')
+      .insert({
+        organization_id: orgId,
+        container_id: containerId,
+        module_id: moduleId,
+        title: payload.title,
+        summary: payload.summary || '',
+        lesson_type: payload.lessonType || 'video',
+        video_embed_url: safeEmbed || null,
+        duration_seconds: parseDurationToSeconds(payload.duration),
+        position: payload.position || 0,
+        resources: payload.resources || [],
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function setLessonProgress({ orgId, containerId, lessonId, completed }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { data, error } = await client
+      .from('lesson_progress')
+      .upsert(
+        {
+          organization_id: orgId,
+          container_id: containerId,
+          lesson_id: lessonId,
+          user_id: session.user.id,
+          completed: Boolean(completed),
+          progress_pct: completed ? 100 : 0,
+          completed_at: completed ? new Date().toISOString() : null,
+        },
+        { onConflict: 'lesson_id,user_id' }
+      )
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  /* ---------------- Public Certificate Verification ---------------- */
+
+  async function verifyCertificate(verifyId) {
+    if (!client) return { mode: 'mock', found: false };
+    const { data, error } = await client.rpc('verify_certificate', { p_verify_id: String(verifyId || '').trim() });
+    if (error) throw error;
+    return { mode: 'supabase', found: Boolean(data && data.length), record: data && data[0] ? data[0] : null };
+  }
+
+  /* ---------------- Privacy / Compliance Hooks ---------------- */
+
+  async function exportMyData() {
+    if (!client) return { mode: 'mock', data: mock.loadState() };
+    const { data, error } = await client.rpc('export_my_data');
+    if (error) throw error;
+    return { mode: 'supabase', data };
+  }
+
+  async function requestDeleteMyData() {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client.rpc('request_delete_my_data');
+    if (error) throw error;
+    return data;
+  }
+
+  window.PrismDB = {
+    isSupabaseMode,
+    getConfigSummary,
+    saveRuntimeConfig,
+    clearRuntimeConfig,
+    mock,
+    formatMoney,
+    formatUtcInTz,
+    detectTimezone,
+    normalizeVideoEmbedUrl,
+    formatDuration,
+    parseDurationToSeconds,
+    getSession,
+    onAuthStateChange,
+    signUp,
+    signIn,
+    signOut,
+    getMyProfile,
+    acceptPendingInvites,
+    listMyOrganizations,
+    createOrganization,
+    updateOrganizationModules,
+    inviteMember,
+    listMembers,
+    loadWorkspaceSlice,
+    createContainer,
+    createModule,
+    createLesson,
+    setLessonProgress,
+    verifyCertificate,
+    exportMyData,
+    requestDeleteMyData,
+  };
+})();

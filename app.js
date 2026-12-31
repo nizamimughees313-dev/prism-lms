@@ -1,6 +1,8 @@
-/* Prism Universal LMS — Interactive Engine v2 (6 Modes, RBAC, Real QR, Full Shell i18n) */
+/* Prism Universal LMS — Interactive Engine v3 (Phase 2A: PrismDB + Live Vertical Slice)
+ * Zero direct localStorage calls live in this file — all access routes through window.PrismDB.
+ */
 (() => {
-  const STORAGE_KEY = 'prism_lms_state_v2';
+  const DB = window.PrismDB;
 
   const ICONS = {
     overview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
@@ -25,7 +27,13 @@
     const firstLesson = firstCourse && firstCourse.lessons[0];
     const firstAssign = seed.assignments[0];
     return {
-      modules: clone(window.PRISM_MODES[modeId].defaultModules),
+      modules: Object.assign({
+        payments_mor: false,
+        regional_jazzcash: false,
+        regional_easypaisa: false,
+        regional_raast: false,
+        regional_whatsapp: false,
+      }, clone(window.PRISM_MODES[modeId].defaultModules)),
       data: seed,
       activeCourseId: firstCourse ? firstCourse.id : null,
       activeLessonId: firstLesson ? firstLesson.id : null,
@@ -59,49 +67,82 @@
   let playTimer = null;
   let cmdIndex = 0;
 
+  /* Live Supabase session state (used only when DB.isSupabaseMode() is true) */
+  const live = {
+    session: null,
+    profile: null,
+    orgs: [],
+    activeOrgId: null,
+    members: [],
+    slice: { containers: [], modules: [], lessons: [], progress: [], enrollments: [] },
+    loading: false,
+    authTab: 'signin',
+    authError: '',
+  };
+
   function loadState() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const base = defaultState();
-        const merged = Object.assign(base, parsed);
-        // Ensure any newly added mode exists cleanly
-        Object.keys(window.PRISM_MODES).forEach((id) => {
-          if (!merged.modeStates || !merged.modeStates[id]) {
-            merged.modeStates = merged.modeStates || {};
-            merged.modeStates[id] = makeModeState(id);
-          }
-        });
-        if (!window.PRISM_MODES[merged.mode]) merged.mode = 'school';
-        return merged;
+    const parsed = DB.mock.loadState();
+    const base = defaultState();
+    if (!parsed) return base;
+    const merged = Object.assign(base, parsed);
+    Object.keys(window.PRISM_MODES).forEach((id) => {
+      if (!merged.modeStates || !merged.modeStates[id]) {
+        merged.modeStates = merged.modeStates || {};
+        merged.modeStates[id] = makeModeState(id);
       }
-    } catch (_) {}
-    return defaultState();
+    });
+    if (!window.PRISM_MODES[merged.mode]) merged.mode = 'school';
+    return merged;
   }
 
   function saveState() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (_) {}
+    DB.mock.saveState(state);
   }
 
+  const isLiveAuthed = () => DB.isSupabaseMode() && Boolean(live.session);
+  const activeOrg = () => live.orgs.find((o) => o.id === live.activeOrgId) || null;
+  const effectiveModeId = () => (isLiveAuthed() && activeOrg() ? activeOrg().mode : state.mode);
+  const effectiveRole = () => {
+    if (isLiveAuthed() && activeOrg()) {
+      return activeOrg().role === 'owner' ? 'admin' : activeOrg().role;
+    }
+    return state.role;
+  };
+  const effectiveModules = () => {
+    if (isLiveAuthed() && activeOrg()) {
+      return Object.assign({
+        community: true,
+        attendance: false,
+        fees: false,
+        certificates: false,
+        gamification: true,
+        aiTutor: true,
+        payments_mor: false,
+        regional_jazzcash: false,
+        regional_easypaisa: false,
+        regional_raast: false,
+        regional_whatsapp: false,
+      }, activeOrg().enabled_modules || {});
+    }
+    return ms().modules;
+  };
+
   const ms = () => state.modeStates[state.mode];
-  const modeCfg = () => window.PRISM_MODES[state.mode];
+  const modeCfg = () => window.PRISM_MODES[effectiveModeId()] || window.PRISM_MODES.school;
   const terms = () => (state.lang === 'ur' ? modeCfg().urduTerms : modeCfg().terms);
   const t = (key) => (window.PRISM_I18N[state.lang] && window.PRISM_I18N[state.lang][key]) || window.PRISM_I18N.en[key] || key;
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 
-  /* RBAC Permissions */
+  /* RBAC UI Guards (Server RLS enforces these on Postgres in live mode!) */
   const can = {
-    createCourse: () => state.role === 'admin' || state.role === 'teacher',
-    addLesson: () => state.role === 'admin' || state.role === 'teacher',
-    grade: () => state.role === 'admin' || state.role === 'teacher',
-    markAttendance: () => state.role === 'admin' || state.role === 'teacher',
-    manageFees: () => state.role === 'admin',
-    viewFees: () => state.role === 'admin' || state.role === 'student',
-    issueCert: () => state.role === 'admin' || state.role === 'teacher',
-    manageSettings: () => state.role === 'admin',
+    createCourse: () => ['admin', 'teacher'].includes(effectiveRole()),
+    addLesson: () => ['admin', 'teacher'].includes(effectiveRole()),
+    grade: () => ['admin', 'teacher'].includes(effectiveRole()),
+    markAttendance: () => ['admin', 'teacher'].includes(effectiveRole()),
+    manageFees: () => effectiveRole() === 'admin',
+    viewFees: () => ['admin', 'student'].includes(effectiveRole()),
+    issueCert: () => ['admin', 'teacher'].includes(effectiveRole()),
+    manageSettings: () => effectiveRole() === 'admin',
   };
 
   function showToast(msg) {
@@ -110,23 +151,68 @@
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => el.classList.remove('show'), 2200);
+    showToast._t = setTimeout(() => el.classList.remove('show'), 2400);
   }
 
   function courseProgress(course) {
-    if (!course.lessons.length) return 0;
+    if (!course || !course.lessons.length) return 0;
     return Math.round((course.lessons.filter((l) => l.completed).length / course.lessons.length) * 100);
   }
 
+  function getActiveCoursesList() {
+    if (isLiveAuthed() && activeOrg()) {
+      const uid = live.session.user.id;
+      const memberMap = {};
+      live.members.forEach((mb) => { memberMap[mb.user_id] = mb.full_name || mb.email; });
+      return live.slice.containers.map((c) => {
+        const cMods = live.slice.modules.filter((md) => md.container_id === c.id);
+        const cLessons = live.slice.lessons
+          .filter((l) => l.container_id === c.id)
+          .map((l) => {
+            const myProg = live.slice.progress.find((p) => p.lesson_id === l.id && p.user_id === uid);
+            return {
+              id: l.id,
+              moduleId: l.module_id,
+              title: l.title,
+              duration: DB.formatDuration(l.duration_seconds),
+              type: l.lesson_type,
+              videoEmbedUrl: l.video_embed_url || '',
+              completed: Boolean(myProg && myProg.completed),
+              summary: l.summary || '',
+              checkpoint: l.checkpoint || null,
+              resources: Array.isArray(l.resources) ? l.resources : [],
+            };
+          });
+        const enrolledCount = live.slice.enrollments.filter((e) => e.container_id === c.id).length;
+        return {
+          id: c.id,
+          code: c.code || 'LIVE',
+          title: c.title,
+          description: c.description || '',
+          category: c.category || 'General',
+          cohort: c.cohort || '',
+          accent: c.accent || 'teal',
+          instructor: memberMap[c.instructor_id] || (live.profile && live.profile.full_name) || '',
+          enrolled: enrolledCount,
+          priceMinor: c.price_minor || 0,
+          currency: c.currency || activeOrg().currency || 'USD',
+          modules: cMods,
+          lessons: cLessons,
+          isLive: true,
+        };
+      });
+    }
+    return ms().data.courses;
+  }
+
   function getActiveCourse() {
-    const m = ms();
-    return m.data.courses.find((c) => c.id === m.activeCourseId) || m.data.courses[0];
+    const list = getActiveCoursesList();
+    return list.find((c) => c.id === ms().activeCourseId) || list[0] || null;
   }
 
   function getActiveLesson(course) {
     if (!course) return null;
-    const m = ms();
-    return course.lessons.find((l) => l.id === m.activeLessonId) || course.lessons[0] || null;
+    return course.lessons.find((l) => l.id === ms().activeLessonId) || course.lessons[0] || null;
   }
 
   function applyShellAttributes() {
@@ -144,17 +230,74 @@
     set('lbl-c-cat', t('categoryField'));
     set('lbl-c-cohort', t('cohortField'));
     set('lbl-c-accent', t('accentField'));
+    set('lbl-c-price', t('priceMinorField'));
     set('lbl-c-desc', t('descField'));
     set('btn-c-cancel', t('cancel'));
     set('btn-c-submit', t('create'));
 
-    set('lesson-modal-title', `${t('addLesson')}`);
+    set('module-modal-title', t('addModule'));
+    set('lbl-m-title', t('titleField'));
+    set('btn-m-cancel', t('cancel'));
+    set('btn-m-submit', t('create'));
+
+    set('lesson-modal-title', t('addLesson'));
     set('lbl-l-title', t('titleField'));
+    set('lbl-l-module', t('moduleField'));
     set('lbl-l-dur', t('durationField'));
     set('lbl-l-type', t('formatField'));
+    set('lbl-l-embed', t('videoEmbedField'));
     set('lbl-l-sum', t('summaryField'));
     set('btn-l-cancel', t('cancel'));
     set('btn-l-submit', t('addToCourse'));
+
+    set('auth-modal-title', t('authTitle'));
+    set('org-modal-title', t('createOrgTitle'));
+    set('lbl-o-name', t('orgNameField'));
+    set('lbl-o-mode', t('modeField'));
+    set('lbl-o-locale', t('localeField'));
+    set('lbl-o-country', t('countryField'));
+    set('lbl-o-currency', t('currencyField'));
+    set('lbl-o-tz', t('timezoneField'));
+    set('btn-o-cancel', t('cancel'));
+    set('btn-o-submit', t('create'));
+
+    set('invite-modal-title', t('inviteTitle'));
+    set('lbl-i-email', t('emailField'));
+    set('lbl-i-role', t('roleField'));
+    set('lbl-i-container', t('enrollInField'));
+    set('btn-i-cancel', t('cancel'));
+    set('btn-i-submit', t('sendInvite'));
+
+    set('btn-open-new-org', t('createOrgBtn'));
+    set('btn-open-invite', t('inviteBtn'));
+
+    const orgModeSel = document.getElementById('new-org-mode');
+    if (orgModeSel) {
+      orgModeSel.innerHTML = Object.values(window.PRISM_MODES)
+        .map((md) => `<option value="${md.id}">${esc(state.lang === 'ur' ? md.urduLabel : md.label)}</option>`)
+        .join('');
+    }
+    const tzInp = document.getElementById('new-org-tz');
+    if (tzInp && tzInp.value === 'UTC') tzInp.value = DB.detectTimezone();
+
+    const invCont = document.getElementById('invite-container');
+    if (invCont) {
+      const list = getActiveCoursesList();
+      invCont.innerHTML = `<option value="">${esc(t('optionalNone'))}</option>` +
+        list.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('');
+    }
+
+    const modWrap = document.getElementById('lesson-module-select-wrap');
+    const modSel = document.getElementById('new-lesson-module');
+    const activeC = getActiveCourse();
+    if (modWrap && modSel) {
+      if (isLiveAuthed() && activeC && activeC.modules && activeC.modules.length) {
+        modWrap.style.display = 'block';
+        modSel.innerHTML = activeC.modules.map((md) => `<option value="${md.id}">${esc(md.title)}</option>`).join('');
+      } else {
+        modWrap.style.display = 'none';
+      }
+    }
 
     const cmdInp = document.getElementById('cmd-input');
     if (cmdInp) cmdInp.placeholder = t('cmdPlaceholder');
@@ -166,26 +309,61 @@
     const mc = modeCfg();
     const tr = terms();
     const m = ms();
-    const roleObj = window.PRISM_ROLES.find((r) => r.id === state.role) || window.PRISM_ROLES[0];
+    const mods = effectiveModules();
+    const role = effectiveRole();
+    const roleObj = window.PRISM_ROLES.find((r) => r.id === role) || window.PRISM_ROLES[0];
 
-    document.getElementById('brand-org').textContent = state.lang === 'ur' ? mc.urduOrg : mc.orgName;
+    const orgTitle = isLiveAuthed() && activeOrg()
+      ? activeOrg().name
+      : (state.lang === 'ur' ? mc.urduOrg : mc.orgName);
+    document.getElementById('brand-org').textContent = orgTitle;
     document.getElementById('active-workspace-label').textContent = t('activeNow');
     document.getElementById('mobile-role-label').textContent = t('switchRole');
     document.getElementById('search-placeholder').textContent = t('searchPlaceholder');
 
-    const modeOpts = Object.values(window.PRISM_MODES)
-      .map((md) => `<option value="${md.id}" ${md.id === state.mode ? 'selected' : ''}>${state.lang === 'ur' ? md.urduLabel : md.label}</option>`)
-      .join('');
-    document.getElementById('mode-select').innerHTML = modeOpts;
+    const modeSelect = document.getElementById('mode-select');
+    const liveActions = document.getElementById('live-org-actions');
+    const mobileRoleWrap = document.getElementById('mobile-role-wrap');
+    const footerAuthBtn = document.getElementById('btn-auth-footer');
+
+    if (isLiveAuthed()) {
+      modeSelect.innerHTML = live.orgs.length
+        ? live.orgs.map((o) => `<option value="${o.id}" ${o.id === live.activeOrgId ? 'selected' : ''}>${esc(o.name)} (${esc(o.role)})</option>`).join('')
+        : `<option value="">${esc(t('noOrgsYet'))}</option>`;
+      liveActions.style.display = 'flex';
+      document.getElementById('btn-open-invite').style.display = activeOrg() && can.manageSettings() ? 'inline-flex' : 'none';
+      document.getElementById('role-pills').style.display = 'none';
+      mobileRoleWrap.style.display = 'none';
+      footerAuthBtn.style.display = 'inline-flex';
+      footerAuthBtn.textContent = t('signOut');
+    } else {
+      modeSelect.innerHTML = Object.values(window.PRISM_MODES)
+        .map((md) => `<option value="${md.id}" ${md.id === state.mode ? 'selected' : ''}>${state.lang === 'ur' ? md.urduLabel : md.label}</option>`)
+        .join('');
+      liveActions.style.display = 'none';
+      document.getElementById('role-pills').style.display = '';
+      mobileRoleWrap.style.display = '';
+      footerAuthBtn.style.display = 'none';
+    }
 
     const roleOpts = window.PRISM_ROLES
       .map((r) => `<option value="${r.id}" ${r.id === state.role ? 'selected' : ''}>${state.lang === 'ur' ? r.urdu : r.label} — ${r.user}</option>`)
       .join('');
     document.getElementById('mobile-role-select').innerHTML = roleOpts;
 
-    document.getElementById('profile-avatar').textContent = roleObj.initials;
-    document.getElementById('profile-name').textContent = roleObj.user;
-    document.getElementById('profile-role').textContent = state.lang === 'ur' ? roleObj.urduTitle : roleObj.title;
+    const dispName = isLiveAuthed()
+      ? ((live.profile && live.profile.full_name) || live.session.user.email)
+      : roleObj.user;
+    const dispInit = String(dispName || 'U').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+    document.getElementById('profile-avatar').textContent = dispInit;
+    document.getElementById('profile-name').textContent = dispName;
+    document.getElementById('profile-role').textContent = isLiveAuthed()
+      ? (activeOrg() ? activeOrg().role : 'member')
+      : (state.lang === 'ur' ? roleObj.urduTitle : roleObj.title);
+
+    const backendBtn = document.getElementById('backend-btn');
+    backendBtn.textContent = isLiveAuthed() ? t('backendLive') : t('backendMock');
+    backendBtn.style.color = isLiveAuthed() ? 'var(--success)' : 'var(--text-secondary)';
 
     document.getElementById('lang-toggle').textContent = state.lang === 'en' ? 'اردو' : 'EN';
     document.getElementById('theme-toggle').innerHTML = state.theme === 'light' ? ICONS.moon : ICONS.sun;
@@ -194,18 +372,20 @@
       (r) => `<button type="button" class="role-pill ${r.id === state.role ? 'active' : ''}" data-role="${r.id}">${state.lang === 'ur' ? r.urdu : r.label}</button>`
     ).join('');
 
-    const visibleAssigns = state.role === 'student'
-      ? m.data.assignments.filter((a) => a.isMine && a.status === 'pending')
-      : m.data.assignments.filter((a) => a.status === 'pending');
+    const pendingCount = isLiveAuthed()
+      ? 0
+      : (role === 'student'
+        ? m.data.assignments.filter((a) => a.isMine && a.status === 'pending').length
+        : m.data.assignments.filter((a) => a.status === 'pending').length);
 
     const navItems = [
       { id: 'overview', label: t('overview'), show: true },
       { id: 'player', label: t('player'), show: true },
-      { id: 'assignments', label: tr.assignments, badge: visibleAssigns.length || '', show: true },
-      { id: 'community', label: t('community'), show: m.modules.community },
-      { id: 'attendance', label: t('attendance'), show: m.modules.attendance },
-      { id: 'fees', label: t('fees'), show: m.modules.fees && can.viewFees() },
-      { id: 'certificates', label: t('certificates'), show: m.modules.certificates },
+      { id: 'assignments', label: tr.assignments, badge: pendingCount || '', show: true },
+      { id: 'community', label: t('community'), show: mods.community },
+      { id: 'attendance', label: t('attendance'), show: mods.attendance },
+      { id: 'fees', label: t('fees'), show: mods.fees && can.viewFees() },
+      { id: 'certificates', label: t('certificates'), show: mods.certificates },
       { id: 'settings', label: t('settings'), show: can.manageSettings() },
     ];
 
@@ -222,29 +402,117 @@
       .join('');
   }
 
-  /* Real ISO/IEC 18004 Scannable QR Code using bundled qrcode-generator */
   function renderRealQR(certId) {
     const verifyUrl = `https://prism-lms.local/verify/${encodeURIComponent(certId)}`;
     if (typeof window.qrcode === 'function') {
       const qr = window.qrcode(0, 'M');
       qr.addData(verifyUrl);
       qr.make();
-      return {
-        svg: qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true }),
-        url: verifyUrl,
-        real: true,
-      };
+      return { svg: qr.createSvgTag({ cellSize: 3, margin: 2, scalable: true }), url: verifyUrl };
     }
-    return { svg: `<span class="mono small">${esc(certId)}</span>`, url: verifyUrl, real: false };
+    return { svg: `<span class="mono small">${esc(certId)}</span>`, url: verifyUrl };
   }
 
-  function renderRestricted(reasonKey) {
+  function mockBannerIfLive() {
+    return isLiveAuthed() ? `<div class="mock-banner">${esc(t('mockSectionBanner'))}</div>` : '';
+  }
+
+  function renderRestricted() {
     return `<div class="card restricted-card">
       <div class="tag tag-danger" style="margin-bottom:10px">${esc(t('restrictedTitle'))}</div>
-      <h1 class="page-title" style="font-size:20px">${esc(t(reasonKey || 'restrictedTitle'))}</h1>
+      <h1 class="page-title" style="font-size:20px">${esc(t('restrictedTitle'))}</h1>
       <p class="page-subtitle" style="margin:8px 0 18px">${esc(t('restrictedDesc'))}</p>
       <button type="button" class="btn btn-primary" data-view="overview">${esc(t('overview'))}</button>
     </div>`;
+  }
+
+  /* ---------------- AUTH MODAL ---------------- */
+
+  function renderAuthModal() {
+    const body = document.getElementById('auth-modal-body');
+    const cfg = DB.getConfigSummary();
+
+    const configBlock = `
+      <div class="divider"></div>
+      <form id="supabase-cfg-form" class="stack" style="gap:8px">
+        <div class="small" style="font-weight:700">${esc(t('connectSupabase'))}</div>
+        <div class="preview-notice">${esc(t('anonKeyWarning'))}</div>
+        <div>
+          <label class="field-label" for="cfg-sb-url">${esc(t('supabaseUrlField'))}</label>
+          <input id="cfg-sb-url" class="input mono" type="url" value="${esc(cfg.supabaseUrl)}" placeholder="https://xxxx.supabase.co" />
+        </div>
+        <div>
+          <label class="field-label" for="cfg-sb-anon">${esc(t('supabaseAnonField'))}</label>
+          <input id="cfg-sb-anon" class="input mono" placeholder="eyJhbGci..." />
+        </div>
+        <div class="row" style="justify-content:flex-end;flex-wrap:wrap">
+          ${cfg.mode === 'supabase' ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-disconnect-sb">${esc(t('disconnectSupabase'))}</button>` : ''}
+          <button type="submit" class="btn btn-primary btn-sm">${esc(t('saveConnection'))}</button>
+        </div>
+      </form>
+    `;
+
+    if (isLiveAuthed()) {
+      body.innerHTML = `
+        <div class="card card-pad stack" style="gap:6px">
+          <span class="tag tag-success" style="align-self:flex-start">${esc(t('backendLive'))}</span>
+          <div style="font-weight:700">${esc((live.profile && live.profile.full_name) || live.session.user.email)}</div>
+          <div class="small muted">${esc(live.session.user.email)}</div>
+        </div>
+        <div class="row" style="justify-content:flex-end">
+          <button type="button" class="btn btn-danger btn-sm" id="btn-signout-modal">${esc(t('signOut'))}</button>
+        </div>
+        ${configBlock}
+      `;
+      return;
+    }
+
+    if (!DB.isSupabaseMode()) {
+      body.innerHTML = `
+        <div class="preview-notice">${esc(t('backendMock'))} — ${esc(t('localSaveNote'))}</div>
+        ${configBlock}
+      `;
+      return;
+    }
+
+    body.innerHTML = `
+      <div class="tabs" style="padding:0">
+        <button type="button" class="tab-btn ${live.authTab === 'signin' ? 'active' : ''}" data-auth-tab="signin">${esc(t('signInTab'))}</button>
+        <button type="button" class="tab-btn ${live.authTab === 'signup' ? 'active' : ''}" data-auth-tab="signup">${esc(t('signUpTab'))}</button>
+      </div>
+      ${live.authError ? `<div class="preview-notice">${esc(live.authError)}</div>` : ''}
+      <form id="auth-form" class="stack">
+        ${live.authTab === 'signup' ? `
+          <div>
+            <label class="field-label" for="auth-name">${esc(t('fullNameField'))}</label>
+            <input id="auth-name" class="input" required />
+          </div>
+          <div class="form-grid">
+            <div>
+              <label class="field-label" for="auth-locale">${esc(t('localeField'))}</label>
+              <select id="auth-locale" class="select">
+                <option value="en">English</option>
+                <option value="ur">اردو</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="auth-tz">${esc(t('timezoneField'))}</label>
+              <input id="auth-tz" class="input mono" value="${esc(DB.detectTimezone())}" />
+            </div>
+          </div>
+        ` : ''}
+        <div>
+          <label class="field-label" for="auth-email">${esc(t('emailField'))}</label>
+          <input id="auth-email" class="input" type="email" required />
+        </div>
+        <div>
+          <label class="field-label" for="auth-pass">${esc(t('passwordField'))}</label>
+          <input id="auth-pass" class="input" type="password" minlength="6" required />
+        </div>
+        <button type="submit" class="btn btn-primary">${esc(live.authTab === 'signup' ? t('signUpTab') : t('signInTab'))}</button>
+      </form>
+      ${configBlock}
+    `;
   }
 
   /* ---------------- VIEWS ---------------- */
@@ -253,68 +521,117 @@
     const mc = modeCfg();
     const tr = terms();
     const m = ms();
-    const roleObj = window.PRISM_ROLES.find((r) => r.id === state.role);
-    const totalStudents = state.mode === 'learner' ? 1 : m.data.courses.reduce((s, c) => s + c.enrolled, 0);
-    const totalLessons = m.data.courses.reduce((s, c) => s + c.lessons.length, 0);
-    const pendingCount = (state.role === 'student'
-      ? m.data.assignments.filter((a) => a.isMine && a.status === 'pending')
-      : m.data.assignments.filter((a) => a.status === 'pending')).length;
-    const avgProgress = Math.round(
-      m.data.courses.reduce((s, c) => s + courseProgress(c), 0) / Math.max(1, m.data.courses.length)
-    );
+    const mods = effectiveModules();
+    const role = effectiveRole();
+    const roleObj = window.PRISM_ROLES.find((r) => r.id === role) || window.PRISM_ROLES[0];
 
-    const kpis = state.role === 'student'
+    if (isLiveAuthed() && !activeOrg()) {
+      return `<div class="card restricted-card stack" style="align-items:center">
+        <span class="tag tag-teal">${esc(t('liveSliceBadge'))}</span>
+        <h1 class="page-title" style="font-size:20px">${esc(t('createOrgTitle'))}</h1>
+        <p class="page-subtitle">${esc(t('noOrgsYet'))}</p>
+        <button type="button" class="btn btn-primary" data-open-modal="org-modal">${esc(t('createOrgBtn'))}</button>
+      </div>`;
+    }
+
+    const courses = getActiveCoursesList();
+    const totalStudents = isLiveAuthed()
+      ? live.members.filter((x) => x.role === 'student').length
+      : (state.mode === 'learner' ? 1 : courses.reduce((s, c) => s + c.enrolled, 0));
+    const totalLessons = courses.reduce((s, c) => s + c.lessons.length, 0);
+    const pendingCount = isLiveAuthed()
+      ? live.slice.progress.filter((p) => p.completed).length
+      : (role === 'student'
+        ? m.data.assignments.filter((a) => a.isMine && a.status === 'pending').length
+        : m.data.assignments.filter((a) => a.status === 'pending').length);
+    const avgProgress = courses.length
+      ? Math.round(courses.reduce((s, c) => s + courseProgress(c), 0) / courses.length)
+      : 0;
+
+    const kpis = role === 'student'
       ? [
-          { label: `${t('activeCourses')} ${tr.courses}`, value: m.data.courses.length, meta: `<strong>${totalLessons}</strong> ${tr.lessons} ${t('readySuffix')}` },
-          { label: t('myProgress'), value: `${avgProgress}%`, meta: `<strong><bdi dir="ltr">${state.xp} XP</bdi></strong> ${t('earnedSuffix')}` },
-          { label: tr.scoreMetric, value: mc.terms.scoreValue, meta: m.modules.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts') },
-          { label: t('myPending'), value: pendingCount, meta: pendingCount ? tr.assignments : t('allCaughtUp') },
+          { label: `${t('activeCourses')} ${tr.courses}`, value: courses.length, meta: `<strong>${totalLessons}</strong> ${tr.lessons} ${t('readySuffix')}` },
+          { label: t('myProgress'), value: `${avgProgress}%`, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : `<strong><bdi dir="ltr">${state.xp} XP</bdi></strong> ${t('earnedSuffix')}` },
+          { label: tr.scoreMetric, value: isLiveAuthed() ? `${activeOrg().currency}` : mc.terms.scoreValue, meta: isLiveAuthed() ? esc(activeOrg().timezone) : (mods.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts')) },
+          { label: isLiveAuthed() ? t('completed') : t('myPending'), value: pendingCount, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : (pendingCount ? tr.assignments : t('allCaughtUp')) },
         ]
       : [
-          { label: `${t('activeCourses')} ${tr.courses}`, value: m.data.courses.length, meta: `<strong>${totalLessons}</strong> ${tr.lessons} ${t('readySuffix')}` },
-          { label: `${t('totalLearners')} ${tr.students}`, value: totalStudents, meta: `<strong><bdi dir="ltr">+12%</bdi></strong> ${t('thisTerm')}` },
-          { label: tr.scoreMetric, value: mc.terms.scoreValue, meta: m.modules.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts') },
-          { label: t('pendingReviews'), value: pendingCount, meta: pendingCount ? t('readyForGrader') : t('allCaughtUp') },
+          { label: `${t('activeCourses')} ${tr.courses}`, value: courses.length, meta: `<strong>${totalLessons}</strong> ${tr.lessons} ${t('readySuffix')}` },
+          { label: `${t('totalLearners')} ${tr.students}`, value: totalStudents, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : `<strong><bdi dir="ltr">+12%</bdi></strong> ${t('thisTerm')}` },
+          { label: tr.scoreMetric, value: isLiveAuthed() ? `${activeOrg().country} · ${activeOrg().currency}` : mc.terms.scoreValue, meta: isLiveAuthed() ? esc(activeOrg().timezone) : (mods.gamification ? `<strong>${state.streak}</strong> ${t('streak')}` : t('acrossCohorts')) },
+          { label: isLiveAuthed() ? t('completed') : t('pendingReviews'), value: pendingCount, meta: isLiveAuthed() ? esc(t('liveSliceBadge')) : (pendingCount ? t('readyForGrader') : t('allCaughtUp')) },
         ];
 
-    const modeStrip = Object.values(window.PRISM_MODES)
-      .map((md) => `<button type="button" class="mode-chip ${md.id === state.mode ? 'active' : ''}" data-mode="${md.id}">${state.lang === 'ur' ? md.urduShort : md.shortLabel}</button>`)
-      .join('');
+    const modeStrip = isLiveAuthed()
+      ? ''
+      : `<div class="mode-strip" aria-label="Adapt workspace mode">${Object.values(window.PRISM_MODES)
+          .map((md) => `<button type="button" class="mode-chip ${md.id === state.mode ? 'active' : ''}" data-mode="${md.id}">${state.lang === 'ur' ? md.urduShort : md.shortLabel}</button>`)
+          .join('')}</div>`;
 
-    const courseCards = m.data.courses
-      .map((c) => {
-        const pct = courseProgress(c);
-        return `<article class="card course-card">
-          <div class="course-banner ${esc(c.accent)}"></div>
-          <div class="course-body">
-            <div class="course-meta-row">
-              <span class="tag tag-teal">${esc(c.code)}</span>
-              <span>${esc(c.cohort)}</span>
+    const courseCards = courses.length
+      ? courses.map((c) => {
+          const pct = courseProgress(c);
+          const priceLabel = c.isLive && c.priceMinor > 0 ? ` · ${DB.formatMoney(c.priceMinor, c.currency, state.lang)}` : '';
+          return `<article class="card course-card">
+            <div class="course-banner ${esc(c.accent)}"></div>
+            <div class="course-body">
+              <div class="course-meta-row">
+                <span class="tag tag-teal">${esc(c.code)}</span>
+                <span>${esc(c.cohort)}${esc(priceLabel)}</span>
+              </div>
+              <h3 class="course-title">${esc(c.title)}</h3>
+              <p class="course-desc">${esc(c.description)}</p>
+              <div class="progress-row">
+                <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+                <span class="progress-pct">${pct}%</span>
+              </div>
             </div>
-            <h3 class="course-title">${esc(c.title)}</h3>
-            <p class="course-desc">${esc(c.description)}</p>
-            <div class="progress-row">
-              <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-              <span class="progress-pct">${pct}%</span>
+            <div class="course-foot">
+              <span>${esc(c.instructor)} · ${c.enrolled} ${esc(tr.students)}</span>
+              <button type="button" class="btn btn-secondary btn-sm" data-open-course="${c.id}">${esc(t('open'))}</button>
             </div>
-          </div>
-          <div class="course-foot">
-            <span>${esc(c.instructor)} · ${c.enrolled} ${esc(tr.students)}</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-open-course="${c.id}">${esc(t('open'))}</button>
-          </div>
-        </article>`;
-      })
-      .join('');
+          </article>`;
+        }).join('')
+      : `<div class="card card-pad muted">${esc(t('noMatches'))}</div>`;
 
     const activeCourse = getActiveCourse();
     const nextLesson = activeCourse ? (activeCourse.lessons.find((l) => !l.completed) || activeCourse.lessons[0]) : null;
-    const roleHint = state.role === 'admin' ? t('roleNoteAdmin') : state.role === 'teacher' ? t('roleNoteTeacher') : t('roleNoteStudent');
+    const roleHint = role === 'admin' ? t('roleNoteAdmin') : role === 'teacher' ? t('roleNoteTeacher') : t('roleNoteStudent');
+    const dispFirst = isLiveAuthed()
+      ? (((live.profile && live.profile.full_name) || live.session.user.email).split(/[\s@]/)[0])
+      : roleObj.user.split(' ')[0];
+
+    const rightPanelLiveProgress = () => {
+      if (!isLiveAuthed()) return '';
+      const tz = activeOrg().timezone || 'UTC';
+      const memberMap = {};
+      live.members.forEach((mb) => { memberMap[mb.user_id] = mb.full_name || mb.email; });
+      const lessonMap = {};
+      live.slice.lessons.forEach((l) => { lessonMap[l.id] = l.title; });
+      const doneRows = live.slice.progress.filter((p) => p.completed);
+      return `<div class="card card-pad">
+        <div class="section-heading">
+          <h2>${esc(t('studentProgressTitle'))}</h2>
+          <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span>
+        </div>
+        ${doneRows.length ? `<div class="stack" style="gap:8px">${doneRows.slice(0, 6).map((p) => `
+          <div style="padding:8px 10px;border-radius:8px;background:var(--bg-subtle);font-size:12.5px">
+            <div style="font-weight:600">${esc(memberMap[p.user_id] || p.user_id.slice(0, 8))}</div>
+            <div class="small muted">${esc(lessonMap[p.lesson_id] || '')}</div>
+            <div class="small muted mono">${esc(DB.formatUtcInTz(p.completed_at, tz, state.lang))}</div>
+          </div>`).join('')}</div>` : `<div class="small muted">${esc(t('noProgressYet'))}</div>`}
+      </div>`;
+    };
 
     return `
       <div class="page-header">
         <div>
-          <h1 class="page-title">${t('welcomeBack')}, ${esc(roleObj.user.split(' ')[0])}</h1>
-          <p class="page-subtitle">${esc(state.lang === 'ur' ? mc.urduOrg : mc.orgName)} · ${esc(state.lang === 'ur' ? mc.urduTagline : mc.tagline)} · ${esc(t('viewingAs'))} <strong>${esc(state.lang === 'ur' ? roleObj.urdu : roleObj.label)}</strong> (${esc(roleHint)})</p>
+          <h1 class="page-title">${esc(t('welcomeBack'))}, ${esc(dispFirst)}</h1>
+          <p class="page-subtitle">
+            ${esc(isLiveAuthed() ? activeOrg().name : (state.lang === 'ur' ? mc.urduOrg : mc.orgName))} ·
+            ${esc(t('viewingAs'))} <strong>${esc(isLiveAuthed() ? activeOrg().role : (state.lang === 'ur' ? roleObj.urdu : roleObj.label))}</strong> (${esc(roleHint)})
+            ${isLiveAuthed() ? ` · <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span>` : ''}
+          </p>
         </div>
         <div class="header-actions">
           ${can.manageSettings() ? `<button type="button" class="btn btn-secondary" data-view="settings">${esc(t('settings'))}</button>` : ''}
@@ -322,7 +639,7 @@
         </div>
       </div>
 
-      <div class="mode-strip" aria-label="Adapt workspace mode">${modeStrip}</div>
+      ${modeStrip}
 
       <section class="kpi-grid">${kpis
         .map((k) => `<div class="card kpi-card"><div class="kpi-top"><span>${esc(k.label)}</span></div><div class="kpi-value">${esc(k.value)}</div><div class="kpi-meta">${k.meta}</div></div>`)
@@ -351,15 +668,15 @@
             </div>
           </div>` : ''}
 
-          <div class="card card-pad">
+          ${isLiveAuthed() ? rightPanelLiveProgress() : `<div class="card card-pad">
             <div class="section-heading">
-              <h2>${esc(m.modules.gamification ? t('topLearners') : t('recentActivity'))}</h2>
-              ${m.modules.gamification ? `<span class="tag tag-teal"><bdi dir="ltr">${state.streak}d</bdi> ${esc(t('streak'))}</span>` : ''}
+              <h2>${esc(mods.gamification ? t('topLearners') : t('recentActivity'))}</h2>
+              ${mods.gamification ? `<span class="tag tag-teal"><bdi dir="ltr">${state.streak}d</bdi> ${esc(t('streak'))}</span>` : ''}
             </div>
             <div class="stack" style="gap:10px">
-              ${(m.modules.gamification ? m.data.leaderboard.slice(0, 4) : m.data.assignments.slice(0, 3))
+              ${(mods.gamification ? m.data.leaderboard.slice(0, 4) : m.data.assignments.slice(0, 3))
                 .map((item, idx) =>
-                  m.modules.gamification
+                  mods.gamification
                     ? `<div class="row-between">
                         <div class="row" style="gap:8px;min-width:0">
                           <span class="avatar" style="width:28px;height:28px;font-size:11px">${idx + 1}</span>
@@ -374,7 +691,7 @@
                 )
                 .join('')}
             </div>
-          </div>
+          </div>`}
         </div>
       </div>
     `;
@@ -383,23 +700,36 @@
   function renderPlayer() {
     const tr = terms();
     const m = ms();
+    const mods = effectiveModules();
+    const courses = getActiveCoursesList();
     const course = getActiveCourse();
     const lesson = getActiveLesson(course);
-    if (!course || !lesson) {
-      return `<div class="card card-pad"><h2>${esc(t('player'))}</h2><p class="muted">${esc(t('noMatches'))}</p>${can.addLesson() ? `<button class="btn btn-primary" data-open-modal="lesson-modal">+ ${esc(t('addLesson'))}</button>` : ''}</div>`;
+
+    if (!course) {
+      return `<div class="card card-pad"><h2>${esc(t('player'))}</h2><p class="muted">${esc(t('noMatches'))}</p>${can.createCourse() ? `<button class="btn btn-primary" data-open-modal="course-modal">+ ${esc(tr.catalogAction)}</button>` : ''}</div>`;
+    }
+
+    if (!lesson) {
+      return `<div class="page-header">
+        <div><h1 class="page-title">${esc(course.title)}</h1><p class="page-subtitle">${esc(course.code)}</p></div>
+        <div class="header-actions">
+          ${isLiveAuthed() && can.addLesson() ? `<button type="button" class="btn btn-secondary" data-open-modal="module-modal">+ ${esc(t('addModule'))}</button>` : ''}
+          ${can.addLesson() ? `<button type="button" class="btn btn-primary" data-open-modal="lesson-modal">+ ${esc(t('addLesson'))}</button>` : ''}
+        </div>
+      </div><div class="card card-pad muted">${esc(t('noMatches'))}</div>`;
     }
 
     const notes = m.data.notes[lesson.id] || [];
     const qaList = m.data.qa[lesson.id] || [];
     const aiMsgs = m.aiMessages[lesson.id] || [
-      { role: 'ai', text: `Preview tutor ready for "${lesson.title}". Ask for a summary or practice quiz.` },
+      { role: 'ai', text: `Preview tutor ready for "${lesson.title}".` },
     ];
-
-    if (state.playerTab === 'ai' && !m.modules.aiTutor) state.playerTab = 'notes';
+    if (state.playerTab === 'ai' && !mods.aiTutor) state.playerTab = 'notes';
 
     const tabContent = () => {
       if (state.playerTab === 'notes') {
         return `<div class="stack">
+          ${mockBannerIfLive()}
           <form id="note-form" class="stack">
             <textarea id="note-input" class="textarea" placeholder="${esc(t('saveNote'))} — ${esc(lesson.title)}…"></textarea>
             <div class="row-between">
@@ -429,13 +759,14 @@
             <button type="submit" class="btn btn-primary btn-sm">${esc(t('askBtn'))}</button>
           </form>
           <div class="row" style="flex-wrap:wrap;gap:6px">
-            <button type="button" class="btn btn-secondary btn-sm" data-ai-prompt="Summarize this lesson in 3 bullets">${esc(t('summarize'))}</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-ai-prompt="Give me a quick practice question">${esc(t('practiceQuiz'))}</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-ai-prompt="Summarize this lesson">${esc(t('summarize'))}</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-ai-prompt="Give me a quiz question">${esc(t('practiceQuiz'))}</button>
           </div>
         </div>`;
       }
       if (state.playerTab === 'qa') {
         return `<div class="stack">
+          ${mockBannerIfLive()}
           <form id="qa-form" class="stack">
             <input id="qa-input" class="input" placeholder="${esc(t('postQuestion'))}…" />
             <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-end">${esc(t('postQuestion'))}</button>
@@ -458,44 +789,49 @@
     const lessonIdx = course.lessons.findIndex((l) => l.id === lesson.id);
     const cp = lesson.checkpoint;
 
+    const stageHtml = lesson.videoEmbedUrl
+      ? `<iframe class="video-embed-frame" src="${esc(lesson.videoEmbedUrl)}" title="${esc(lesson.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`
+      : `<div class="player-stage">
+          <div class="player-stage-top">
+            <span class="tag" style="background:rgba(255,255,255,0.16);color:#fff">${esc(t('videoSimBadge'))}</span>
+            <span>${esc(t('lowBandwidth'))}</span>
+          </div>
+          <div class="player-center">
+            <button type="button" id="player-play-toggle" class="player-play-btn" aria-label="${state.playerPlaying ? 'Pause' : 'Play'}">
+              ${state.playerPlaying
+                ? '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>'
+                : '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>'}
+            </button>
+            <div style="font-family:var(--font-display);font-size:18px;font-weight:700">${esc(lesson.title)}</div>
+            <div style="font-size:12.5px;opacity:0.84;margin-top:6px">${esc(lesson.summary)}</div>
+          </div>
+          <div class="player-controls">
+            <input id="player-scrubber" class="scrubber" type="range" min="0" max="100" value="${state.playerProgress}" aria-label="Lesson progress scrubber" />
+            <div class="player-time-row">
+              <span id="player-pct-label">${state.playerProgress}%</span>
+              <span>${esc(lesson.duration)}</span>
+            </div>
+          </div>
+        </div>`;
+
     return `
       <div class="page-header">
         <div>
           <h1 class="page-title">${esc(course.title)}</h1>
-          <p class="page-subtitle">${esc(course.code)} · ${esc(course.instructor)} · ${courseProgress(course)}% ${esc(t('completed'))}</p>
+          <p class="page-subtitle">${esc(course.code)} · ${courseProgress(course)}% ${esc(t('completed'))} ${course.isLive ? `· <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span>` : ''}</p>
         </div>
         <div class="header-actions">
-          <select id="player-course-select" class="select" style="width:auto;min-width:180px">
-            ${m.data.courses.map((c) => `<option value="${c.id}" ${c.id === course.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
+          <select id="player-course-select" class="select" style="width:auto;min-width:170px">
+            ${courses.map((c) => `<option value="${c.id}" ${c.id === course.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
           </select>
+          ${isLiveAuthed() && can.addLesson() ? `<button type="button" class="btn btn-secondary" data-open-modal="module-modal">+ ${esc(t('addModule'))}</button>` : ''}
           ${can.addLesson() ? `<button type="button" class="btn btn-secondary" data-open-modal="lesson-modal">+ ${esc(t('addLesson'))}</button>` : ''}
         </div>
       </div>
 
       <div class="player-layout">
         <div class="stack">
-          <div class="player-stage">
-            <div class="player-stage-top">
-              <span class="tag" style="background:rgba(255,255,255,0.16);color:#fff">${esc(t('videoSimBadge'))}</span>
-              <span>${esc(t('lowBandwidth'))}</span>
-            </div>
-            <div class="player-center">
-              <button type="button" id="player-play-toggle" class="player-play-btn" aria-label="${state.playerPlaying ? 'Pause' : 'Play'}">
-                ${state.playerPlaying
-                  ? '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>'
-                  : '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>'}
-              </button>
-              <div style="font-family:var(--font-display);font-size:18px;font-weight:700">${esc(lesson.title)}</div>
-              <div style="font-size:12.5px;opacity:0.84;margin-top:6px">${esc(lesson.summary)}</div>
-            </div>
-            <div class="player-controls">
-              <input id="player-scrubber" class="scrubber" type="range" min="0" max="100" value="${state.playerProgress}" aria-label="Lesson progress scrubber" />
-              <div class="player-time-row">
-                <span id="player-pct-label">${state.playerProgress}%</span>
-                <span>${esc(lesson.duration)}</span>
-              </div>
-            </div>
-          </div>
+          ${stageHtml}
 
           <div class="row-between" style="flex-wrap:wrap;gap:10px">
             <div class="row">
@@ -535,7 +871,7 @@
         <div class="card" style="overflow:hidden">
           <div class="tabs">
             <button type="button" class="tab-btn ${state.playerTab === 'notes' ? 'active' : ''}" data-player-tab="notes">${esc(t('notes'))} (${notes.length})</button>
-            ${m.modules.aiTutor ? `<button type="button" class="tab-btn ${state.playerTab === 'ai' ? 'active' : ''}" data-player-tab="ai">${esc(t('aiTutor'))}</button>` : ''}
+            ${mods.aiTutor ? `<button type="button" class="tab-btn ${state.playerTab === 'ai' ? 'active' : ''}" data-player-tab="ai">${esc(t('aiTutor'))}</button>` : ''}
             <button type="button" class="tab-btn ${state.playerTab === 'qa' ? 'active' : ''}" data-player-tab="qa">${esc(t('qa'))}</button>
             <button type="button" class="tab-btn ${state.playerTab === 'resources' ? 'active' : ''}" data-player-tab="resources">${esc(t('resources'))}</button>
           </div>
@@ -553,22 +889,20 @@
     const selected = list.find((a) => a.id === m.selectedAssignmentId) || list[0];
 
     return `
+      ${mockBannerIfLive()}
       <div class="page-header">
         <div>
           <h1 class="page-title">${esc(tr.assignments)} ${isGrader ? '· Fast Grader' : ''}</h1>
           <p class="page-subtitle">${esc(isGrader ? t('fastGraderSub') : t('studentAssignSub'))}</p>
         </div>
       </div>
-
       ${!list.length ? `<div class="card card-pad muted">${esc(t('allCaughtUp'))}</div>` : `
       <div class="section-grid">
         <div class="card" style="overflow:hidden">
           <div class="swipe-hint">${esc(t('swipeHint'))}</div>
           <div class="table-wrap">
             <table>
-              <thead>
-                <tr><th>${esc(tr.assignment)}</th><th>${esc(tr.student)}</th><th>${esc(t('status'))}</th><th>${esc(t('score'))}</th></tr>
-              </thead>
+              <thead><tr><th>${esc(tr.assignment)}</th><th>${esc(tr.student)}</th><th>${esc(t('status'))}</th><th>${esc(t('score'))}</th></tr></thead>
               <tbody>
                 ${list.map((a) => `<tr style="cursor:pointer;background:${selected && selected.id === a.id ? 'var(--primary-soft)' : ''}" data-select-assignment="${a.id}">
                   <td><div style="font-weight:600">${esc(a.title)}</div><div class="small muted">${esc(t('due'))} ${esc(a.due)}</div></td>
@@ -580,32 +914,22 @@
             </table>
           </div>
         </div>
-
         ${selected ? `<div class="card card-pad stack">
           <div class="row-between">
-            <div>
-              <div class="small muted">${esc(selected.student)} · ${esc(selected.submittedAt)}</div>
-              <h2 style="margin:2px 0 0;font-size:16px">${esc(selected.title)}</h2>
-            </div>
+            <div><div class="small muted">${esc(selected.student)} · ${esc(selected.submittedAt)}</div><h2 style="margin:2px 0 0;font-size:16px">${esc(selected.title)}</h2></div>
             <span class="tag ${selected.status === 'graded' ? 'tag-success' : 'tag-amber'}">${esc(selected.status === 'graded' ? t('graded') : t('pending'))}</span>
           </div>
           <div style="padding:12px;border-radius:8px;background:var(--bg-subtle);font-size:13px">${esc(selected.submissionText)}</div>
           ${isGrader ? `
             <form id="grade-form" class="stack">
-              <div>
-                <label class="field-label" for="grade-score">${esc(t('scoreOutOf'))}</label>
-                <input id="grade-score" type="number" min="0" max="${selected.maxScore}" class="input mono" value="${selected.score ?? 90}" required />
-              </div>
-              <div>
-                <label class="field-label" for="grade-feedback">${esc(t('inlineFeedback'))}</label>
-                <textarea id="grade-feedback" class="textarea" placeholder="${esc(t('inlineFeedback'))}…">${esc(selected.feedback)}</textarea>
-              </div>
+              <div><label class="field-label" for="grade-score">${esc(t('scoreOutOf'))}</label><input id="grade-score" type="number" min="0" max="${selected.maxScore}" class="input mono" value="${selected.score ?? 90}" required /></div>
+              <div><label class="field-label" for="grade-feedback">${esc(t('inlineFeedback'))}</label><textarea id="grade-feedback" class="textarea">${esc(selected.feedback)}</textarea></div>
               <button type="submit" class="btn btn-primary">${esc(t('saveGradeNext'))}</button>
             </form>
           ` : selected.status === 'graded' ? `
             <div style="padding:12px;border-radius:8px;background:var(--success-soft);color:var(--success);font-size:13px">
               <strong>${esc(t('score'))}: ${selected.score}/${selected.maxScore}</strong>
-              <div style="margin-top:4px;color:var(--text)">${esc(selected.feedback || 'Great work!')}</div>
+              <div style="margin-top:4px;color:var(--text)">${esc(selected.feedback)}</div>
             </div>
           ` : `
             <form id="student-submit-form" class="stack">
@@ -626,25 +950,20 @@
     const posts = m.data.community.filter((p) => state.communityFilter === 'All' || p.tag === state.communityFilter);
 
     return `
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">${esc(t('communityTitle'))}</h1>
-          <p class="page-subtitle">${esc(t('communitySub'))}</p>
-        </div>
-      </div>
-
+      ${mockBannerIfLive()}
+      <div class="page-header"><div><h1 class="page-title">${esc(t('communityTitle'))}</h1><p class="page-subtitle">${esc(t('communitySub'))}</p></div></div>
       <div class="section-grid">
         <div class="stack">
           <form id="post-form" class="card card-pad stack">
             <div class="form-grid">
-              <input id="post-title" class="input" required placeholder="Headline / Update…" />
+              <input id="post-title" class="input" required placeholder="Headline…" />
               <select id="post-tag" class="select">
                 <option value="Showcase">${esc(t('showcase'))}</option>
                 <option value="Announcement">${esc(t('announcement'))}</option>
                 <option value="Resource">${esc(t('resource'))}</option>
               </select>
             </div>
-            <textarea id="post-body" class="textarea" required placeholder="Write details for the group…"></textarea>
+            <textarea id="post-body" class="textarea" required placeholder="Details…"></textarea>
             <div class="row-between" style="flex-wrap:wrap">
               <div class="row" style="flex-wrap:wrap;gap:6px">
                 ${tags.map((tg) => `<button type="button" class="mode-chip ${state.communityFilter === tg ? 'active' : ''}" data-community-filter="${tg}">${esc(tagLabel(tg))}</button>`).join('')}
@@ -652,37 +971,20 @@
               <button type="submit" class="btn btn-primary btn-sm">${esc(t('publishPost'))}</button>
             </div>
           </form>
-
           ${posts.length ? posts.map((p) => `<article class="card card-pad stack" style="gap:8px">
             <div class="row-between">
-              <div class="row" style="gap:9px">
-                <span class="avatar teal">${esc(p.initials)}</span>
-                <div>
-                  <div style="font-weight:600;font-size:13px">${esc(p.author)} <span class="small muted">· ${esc(p.role)}</span></div>
-                  <div class="small muted">${esc(p.time)}</div>
-                </div>
-              </div>
+              <div class="row" style="gap:9px"><span class="avatar teal">${esc(p.initials)}</span><div><div style="font-weight:600;font-size:13px">${esc(p.author)} <span class="small muted">· ${esc(p.role)}</span></div><div class="small muted">${esc(p.time)}</div></div></div>
               <span class="tag ${p.tag === 'Announcement' ? 'tag-amber' : p.tag === 'Showcase' ? 'tag-teal' : 'tag-cobalt'}">${esc(tagLabel(p.tag))}</span>
             </div>
-            <h3 style="margin:0;font-size:15.5px;font-family:var(--font-display)">${esc(p.title)}</h3>
+            <h3 style="margin:0;font-size:15.5px">${esc(p.title)}</h3>
             <p style="margin:0;font-size:13px;color:var(--text-secondary)">${esc(p.body)}</p>
-            <div class="row" style="gap:12px;padding-top:4px">
-              <button type="button" class="btn btn-sm ${p.liked ? 'btn-primary' : 'btn-secondary'}" data-like-post="${p.id}">♥ ${p.likes}</button>
-              <span class="small muted">${p.comments} ${esc(t('replies'))}</span>
-            </div>
+            <div class="row" style="gap:12px"><button type="button" class="btn btn-sm ${p.liked ? 'btn-primary' : 'btn-secondary'}" data-like-post="${p.id}">♥ ${p.likes}</button><span class="small muted">${p.comments} ${esc(t('replies'))}</span></div>
           </article>`).join('') : `<div class="card card-pad muted">${esc(t('noMatches'))}</div>`}
         </div>
-
         <div class="card card-pad stack">
           <div class="section-heading" style="margin-bottom:4px"><h2>${esc(t('leaderboardTitle'))}</h2><span class="tag tag-amber">XP</span></div>
           ${m.data.leaderboard.map((l, i) => `<div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--border)">
-            <div class="row" style="gap:9px">
-              <span class="avatar" style="width:28px;height:28px;font-size:11px">${i + 1}</span>
-              <div>
-                <div style="font-weight:600;font-size:13px">${esc(l.name)}</div>
-                <div class="small muted"><bdi dir="ltr">${l.streak}d</bdi> · ${esc(l.badge)}</div>
-              </div>
-            </div>
+            <div class="row" style="gap:9px"><span class="avatar" style="width:28px;height:28px;font-size:11px">${i + 1}</span><div><div style="font-weight:600;font-size:13px">${esc(l.name)}</div><div class="small muted"><bdi dir="ltr">${l.streak}d</bdi> · ${esc(l.badge)}</div></div></div>
             <strong class="mono small">${l.xp}</strong>
           </div>`).join('')}
         </div>
@@ -701,36 +1003,24 @@
     const stLabel = (st) => st === 'present' ? t('present') : st === 'late' ? t('late') : t('absent');
 
     return `
+      ${mockBannerIfLive()}
       <div class="page-header">
-        <div>
-          <h1 class="page-title">${esc(t('attendanceTitle'))}</h1>
-          <p class="page-subtitle">${esc(canMark ? t('attendanceSub') : t('studentAttendanceSub'))}</p>
-        </div>
+        <div><h1 class="page-title">${esc(t('attendanceTitle'))}</h1><p class="page-subtitle">${esc(canMark ? t('attendanceSub') : t('studentAttendanceSub'))}</p></div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
           <span class="tag tag-success">${esc(t('present'))}: ${present}</span>
           <span class="tag tag-amber">${esc(t('late'))}: ${late}</span>
           <span class="tag tag-danger">${esc(t('absent'))}: ${absent}</span>
         </div>
       </div>
-
       <div class="card" style="overflow:hidden">
         <div class="swipe-hint">${esc(t('swipeHint'))}</div>
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr><th>${esc(tr.student)}</th><th>${esc(t('idCol'))}</th><th>${esc(tr.cohortLabel)}</th><th>${esc(t('termRate'))}</th><th>${esc(t('todayStatus'))}</th></tr>
-            </thead>
+            <thead><tr><th>${esc(tr.student)}</th><th>${esc(t('idCol'))}</th><th>${esc(tr.cohortLabel)}</th><th>${esc(t('termRate'))}</th><th>${esc(t('todayStatus'))}</th></tr></thead>
             <tbody>
               ${list.map((s) => `<tr>
-                <td style="font-weight:600">${esc(s.name)}</td>
-                <td class="mono muted">${esc(s.ref)}</td>
-                <td>${esc(s.cohort)}</td>
-                <td class="mono">${s.rate}%</td>
-                <td>
-                  ${canMark
-                    ? `<div class="row" style="gap:5px">${['present', 'late', 'absent'].map((st) => `<button type="button" class="btn btn-sm ${s.status === st ? 'btn-primary' : 'btn-secondary'}" data-att="${s.id}:${st}">${esc(stLabel(st))}</button>`).join('')}</div>`
-                    : `<span class="tag ${s.status === 'present' ? 'tag-success' : s.status === 'late' ? 'tag-amber' : 'tag-danger'}">${esc(stLabel(s.status))}</span>`}
-                </td>
+                <td style="font-weight:600">${esc(s.name)}</td><td class="mono muted">${esc(s.ref)}</td><td>${esc(s.cohort)}</td><td class="mono">${s.rate}%</td>
+                <td>${canMark ? `<div class="row" style="gap:5px">${['present', 'late', 'absent'].map((st) => `<button type="button" class="btn btn-sm ${s.status === st ? 'btn-primary' : 'btn-secondary'}" data-att="${s.id}:${st}">${esc(stLabel(st))}</button>`).join('')}</div>` : `<span class="tag">${esc(stLabel(s.status))}</span>`}</td>
               </tr>`).join('')}
             </tbody>
           </table>
@@ -745,40 +1035,33 @@
     const m = ms();
     const isAdmin = can.manageFees();
     const list = isAdmin ? m.data.fees : m.data.fees.filter((f) => f.isMine);
-    const collected = list.filter((f) => f.status === 'paid').reduce((s, f) => s + f.amount, 0);
-    const pending = list.filter((f) => f.status === 'pending').reduce((s, f) => s + f.amount, 0);
+    const currency = (isLiveAuthed() && activeOrg()) ? activeOrg().currency : 'PKR';
+    const collectedMinor = list.filter((f) => f.status === 'paid').reduce((s, f) => s + (f.amount * 100), 0);
+    const pendingMinor = list.filter((f) => f.status === 'pending').reduce((s, f) => s + (f.amount * 100), 0);
 
     return `
+      ${mockBannerIfLive()}
       <div class="page-header">
-        <div>
-          <h1 class="page-title">${esc(t('feesTitle'))}</h1>
-          <p class="page-subtitle">${esc(isAdmin ? t('feesSub') : t('studentFeesSub'))}</p>
-        </div>
+        <div><h1 class="page-title">${esc(t('feesTitle'))}</h1><p class="page-subtitle">${esc(isAdmin ? t('feesSub') : t('studentFeesSub'))}</p></div>
       </div>
-
       <section class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
-        <div class="card kpi-card"><div class="kpi-top">${esc(t('collected'))}</div><div class="kpi-value"><bdi dir="ltr">PKR ${collected.toLocaleString()}</bdi></div><div class="kpi-meta">${esc(t('verifiedReceipts'))}</div></div>
-        <div class="card kpi-card"><div class="kpi-top">${esc(t('pendingTotal'))}</div><div class="kpi-value"><bdi dir="ltr">PKR ${pending.toLocaleString()}</bdi></div><div class="kpi-meta">${esc(t('awaitingConfirm'))}</div></div>
+        <div class="card kpi-card"><div class="kpi-top">${esc(t('collected'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(collectedMinor, currency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('verifiedReceipts'))}</div></div>
+        <div class="card kpi-card"><div class="kpi-top">${esc(t('pendingTotal'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(pendingMinor, currency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('awaitingConfirm'))}</div></div>
         <div class="card kpi-card"><div class="kpi-top">${esc(t('totalRecords'))}</div><div class="kpi-value">${list.length}</div><div class="kpi-meta">${esc(tr.students)}</div></div>
       </section>
-
       <div class="card" style="overflow:hidden">
         <div class="swipe-hint">${esc(t('swipeHint'))}</div>
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr><th>${esc(tr.student)}</th><th>${esc(t('itemCol'))}</th><th>${esc(t('methodCol'))}</th><th>${esc(t('amountCol'))}</th><th>${esc(t('status'))}</th><th>${esc(t('actionCol'))}</th></tr>
-            </thead>
+            <thead><tr><th>${esc(tr.student)}</th><th>${esc(t('itemCol'))}</th><th>${esc(t('methodCol'))}</th><th>${esc(t('amountCol'))}</th><th>${esc(t('status'))}</th><th>${esc(t('actionCol'))}</th></tr></thead>
             <tbody>
               ${list.length ? list.map((f) => `<tr>
                 <td style="font-weight:600">${esc(f.student)}</td>
                 <td>${esc(f.item)}<div class="small muted">${esc(f.date)}</div></td>
                 <td><span class="tag">${esc(f.method)}</span></td>
-                <td class="mono"><bdi dir="ltr">PKR ${f.amount.toLocaleString()}</bdi></td>
+                <td class="mono"><bdi dir="ltr">${esc(DB.formatMoney(f.amount * 100, currency, state.lang))}</bdi></td>
                 <td><span class="tag ${f.status === 'paid' ? 'tag-success' : 'tag-amber'}">${esc(f.status === 'paid' ? t('paid') : t('pending'))}</span></td>
-                <td>${isAdmin
-                  ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-toggle-fee="${f.id}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>`
-                  : `<span class="small muted">${esc(t('readOnly'))}</span>`}</td>
+                <td>${isAdmin ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-toggle-fee="${f.id}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>` : `<span class="small muted">${esc(t('readOnly'))}</span>`}</td>
               </tr>`).join('') : `<tr><td colspan="6" class="muted">${esc(t('noMatches'))}</td></tr>`}
             </tbody>
           </table>
@@ -790,42 +1073,26 @@
   function renderCertificates() {
     const mc = modeCfg();
     const m = ms();
-    const list = state.role === 'student' ? m.data.certificates.filter((c) => c.isMine) : m.data.certificates;
+    const list = effectiveRole() === 'student' ? m.data.certificates.filter((c) => c.isMine) : m.data.certificates;
 
     return `
+      ${mockBannerIfLive()}
       <div class="page-header">
-        <div>
-          <h1 class="page-title">${esc(t('certTitle'))}</h1>
-          <p class="page-subtitle">${esc(t('certSub'))}</p>
-        </div>
+        <div><h1 class="page-title">${esc(t('certTitle'))}</h1><p class="page-subtitle">${esc(t('certSub'))}</p></div>
         ${can.issueCert() ? `<button type="button" class="btn btn-primary" id="issue-cert-btn">${esc(t('issueCert'))}</button>` : ''}
       </div>
-
       ${!list.length ? `<div class="card card-pad muted">${esc(t('noMatches'))}</div>` : `
       <div class="course-grid">
         ${list.map((cert) => {
           const qr = renderRealQR(cert.id);
           return `<article class="cert-card">
             <div class="cert-top">
-              <div>
-                <div class="tag tag-teal">${esc(t('prismVerified'))}</div>
-                <div class="small muted mt-1">${esc(state.lang === 'ur' ? mc.urduOrg : mc.orgName)}</div>
-              </div>
-              <div style="text-align:center">
-                <div class="qr-box" title="${esc(qr.url)}">${qr.svg}</div>
-                <div class="small muted" style="font-size:10.5px;margin-top:3px">${esc(t('scanLabel'))}</div>
-              </div>
+              <div><div class="tag tag-teal">${esc(t('prismVerified'))}</div><div class="small muted mt-1">${esc(isLiveAuthed() && activeOrg() ? activeOrg().name : (state.lang === 'ur' ? mc.urduOrg : mc.orgName))}</div></div>
+              <div style="text-align:center"><div class="qr-box" title="${esc(qr.url)}">${qr.svg}</div><div class="small muted" style="font-size:10.5px;margin-top:3px">${esc(t('scanLabel'))}</div></div>
             </div>
-            <div>
-              <div class="small muted">${esc(t('awardedTo'))}</div>
-              <h2 class="cert-title">${esc(cert.learner)}</h2>
-              <div class="secondary mt-1">${esc(t('forCompleting'))} <strong>${esc(cert.course)}</strong></div>
-            </div>
+            <div><div class="small muted">${esc(t('awardedTo'))}</div><h2 class="cert-title">${esc(cert.learner)}</h2><div class="secondary mt-1">${esc(t('forCompleting'))} <strong>${esc(cert.course)}</strong></div></div>
             <div class="divider"></div>
-            <div class="row-between small muted" style="flex-wrap:wrap;gap:6px">
-              <span>${esc(t('instructorLabel'))}: <strong>${esc(cert.instructor)}</strong></span>
-              <span class="mono"><bdi dir="ltr">${esc(cert.id)} · ${esc(cert.issued)}</bdi></span>
-            </div>
+            <div class="row-between small muted" style="flex-wrap:wrap;gap:6px"><span>${esc(t('instructorLabel'))}: <strong>${esc(cert.instructor)}</strong></span><span class="mono"><bdi dir="ltr">${esc(cert.id)} · ${esc(cert.issued)}</bdi></span></div>
           </article>`;
         }).join('')}
       </div>`}
@@ -835,7 +1102,7 @@
   function renderSettings() {
     if (!can.manageSettings()) return renderRestricted();
     const mc = modeCfg();
-    const m = ms();
+    const mods = effectiveModules();
     const toggles = [
       { key: 'community', title: t('modCommunity'), desc: t('modCommunityDesc') },
       { key: 'attendance', title: t('modAttendance'), desc: t('modAttendanceDesc') },
@@ -843,39 +1110,43 @@
       { key: 'certificates', title: t('modCertificates'), desc: t('modCertificatesDesc') },
       { key: 'gamification', title: t('modGamification'), desc: t('modGamificationDesc') },
       { key: 'aiTutor', title: t('modAiTutor'), desc: t('modAiTutorDesc') },
+      { key: 'payments_mor', title: t('modRegionalPaymentsMoR'), desc: t('modRegionalPaymentsMoRDesc') },
+      { key: 'regional_jazzcash', title: t('modRegionalJazzCash'), desc: t('modRegionalJazzCashDesc') },
+      { key: 'regional_easypaisa', title: t('modRegionalEasyPaisa'), desc: t('modRegionalEasyPaisaDesc') },
+      { key: 'regional_raast', title: t('modRegionalRaast'), desc: t('modRegionalRaastDesc') },
+      { key: 'regional_whatsapp', title: t('modRegionalWhatsApp'), desc: t('modRegionalWhatsAppDesc') },
     ];
 
     return `
       <div class="page-header">
-        <div>
-          <h1 class="page-title">${esc(t('moduleControl'))}</h1>
-          <p class="page-subtitle">${esc(t('moduleControlDesc'))}</p>
+        <div><h1 class="page-title">${esc(t('moduleControl'))}</h1><p class="page-subtitle">${esc(t('moduleControlDesc'))}</p></div>
+        <div class="header-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-export-data">${esc(t('exportMyData'))}</button>
+          ${isLiveAuthed()
+            ? `<button type="button" class="btn btn-danger btn-sm" id="btn-delete-data">${esc(t('requestDeleteData'))}</button>`
+            : `<button type="button" class="btn btn-danger btn-sm" id="reset-demo-btn">${esc(t('resetDemo'))}</button>`}
         </div>
-        <button type="button" class="btn btn-danger btn-sm" id="reset-demo-btn">${esc(t('resetDemo'))}</button>
       </div>
 
       <div class="section-grid">
         <div class="card" style="overflow:hidden">
           ${toggles.map((tg) => `<div class="switch-row">
-            <div>
-              <div style="font-weight:600;font-size:14px">${esc(tg.title)}</div>
-              <div class="small muted">${esc(tg.desc)}</div>
-            </div>
-            <button type="button" class="switch ${m.modules[tg.key] ? 'on' : ''}" role="switch" aria-checked="${!!m.modules[tg.key]}" data-toggle-module="${tg.key}" aria-label="Toggle ${esc(tg.title)}"></button>
+            <div><div style="font-weight:600;font-size:13.5px">${esc(tg.title)}</div><div class="small muted">${esc(tg.desc)}</div></div>
+            <button type="button" class="switch ${mods[tg.key] ? 'on' : ''}" role="switch" aria-checked="${!!mods[tg.key]}" data-toggle-module="${tg.key}" aria-label="${esc(tg.title)}"></button>
           </div>`).join('')}
         </div>
 
         <div class="card card-pad stack">
           <h2 style="margin:0;font-size:16px">${esc(t('activePreset'))}</h2>
           <p class="small muted" style="margin:0">${esc(t('activePresetDesc'))}</p>
-          <div class="stack" style="gap:8px">
+          ${!isLiveAuthed() ? `<div class="stack" style="gap:8px">
             ${Object.values(window.PRISM_MODES).map((md) => `<button type="button" class="btn ${state.mode === md.id ? 'btn-primary' : 'btn-secondary'}" style="justify-content:space-between;gap:12px;flex-wrap:wrap;text-align:start;padding:10px 14px" data-mode="${md.id}">
               <span>${esc(state.lang === 'ur' ? md.urduLabel : md.label)}</span>
               <span class="small" style="opacity:0.82;white-space:nowrap">${esc((state.lang === 'ur' ? md.urduTerms : md.terms).courses)}</span>
             </button>`).join('')}
-          </div>
+          </div>` : `<div class="small muted">${esc(activeOrg().name)} · ${esc(activeOrg().country)} · ${esc(activeOrg().currency)} · ${esc(activeOrg().timezone)}</div>`}
           <div class="divider"></div>
-          <div class="small muted">${esc(t('localSaveNote'))} ${esc(t('sampleDataNote'))} (<strong>${esc(state.lang === 'ur' ? mc.urduOrg : mc.orgName)}</strong>)</div>
+          <div class="small muted">${isLiveAuthed() ? esc(t('liveSliceBadge')) : `${esc(t('localSaveNote'))} ${esc(t('sampleDataNote'))}`} (<strong>${esc(isLiveAuthed() && activeOrg() ? activeOrg().name : (state.lang === 'ur' ? mc.urduOrg : mc.orgName))}</strong>)</div>
         </div>
       </div>
     `;
@@ -901,7 +1172,44 @@
     saveState();
   }
 
-  /* ---------------- COMMAND PALETTE (Courses, Lessons, People, Settings, Modes) ---------------- */
+  /* ---------------- LIVE SUPABASE SYNC ---------------- */
+
+  async function refreshLiveData() {
+    if (!DB.isSupabaseMode()) return;
+    try {
+      live.session = await DB.getSession();
+      if (!live.session) {
+        live.orgs = [];
+        live.activeOrgId = null;
+        render();
+        return;
+      }
+      live.profile = await DB.getMyProfile();
+      live.orgs = await DB.listMyOrganizations();
+      if (live.orgs.length && !live.orgs.find((o) => o.id === live.activeOrgId)) {
+        live.activeOrgId = live.orgs[0].id;
+      }
+      if (live.activeOrgId) {
+        const [slice, members] = await Promise.all([
+          DB.loadWorkspaceSlice(live.activeOrgId),
+          DB.listMembers(live.activeOrgId).catch(() => []),
+        ]);
+        live.slice = slice;
+        live.members = members;
+        const courses = getActiveCoursesList();
+        if (courses.length && !courses.find((c) => c.id === ms().activeCourseId)) {
+          ms().activeCourseId = courses[0].id;
+          ms().activeLessonId = (courses[0].lessons[0] || {}).id || null;
+        }
+      }
+      render();
+    } catch (err) {
+      showToast(err.message || 'Sync error');
+      render();
+    }
+  }
+
+  /* ---------------- COMMAND PALETTE ---------------- */
 
   function openCmdPalette() {
     document.getElementById('cmd-modal').classList.add('open');
@@ -915,68 +1223,40 @@
   function buildCmdActions() {
     const m = ms();
     const tr = terms();
+    const mods = effectiveModules();
     const actions = [];
-
-    // Courses
-    m.data.courses.forEach((c) => {
-      actions.push({
-        label: c.title,
-        sub: `${c.code} · ${tr.course}`,
-        run: () => { m.activeCourseId = c.id; m.activeLessonId = (c.lessons[0] || {}).id; state.view = 'player'; render(); },
-      });
-      // Individual Lessons
+    getActiveCoursesList().forEach((c) => {
+      actions.push({ label: c.title, sub: `${c.code} · ${tr.course}`, run: () => { ms().activeCourseId = c.id; ms().activeLessonId = (c.lessons[0] || {}).id; state.view = 'player'; render(); } });
       c.lessons.forEach((l) => {
-        actions.push({
-          label: l.title,
-          sub: `${c.code} · ${tr.lesson} (${l.duration})`,
-          run: () => { m.activeCourseId = c.id; m.activeLessonId = l.id; state.view = 'player'; render(); },
-        });
+        actions.push({ label: l.title, sub: `${c.code} · ${tr.lesson} (${l.duration})`, run: () => { ms().activeCourseId = c.id; ms().activeLessonId = l.id; state.view = 'player'; render(); } });
       });
     });
-
-    // People (students & instructors)
-    const seenPeople = new Set();
-    m.data.attendance.forEach((p) => {
-      if (!seenPeople.has(p.name)) {
-        seenPeople.add(p.name);
-        actions.push({ label: p.name, sub: `${tr.student} · ${p.ref}`, run: () => { state.view = 'attendance'; render(); } });
-      }
-    });
-    m.data.courses.forEach((c) => {
-      if (!seenPeople.has(c.instructor)) {
-        seenPeople.add(c.instructor);
-        actions.push({ label: c.instructor, sub: `${tr.teacher} · ${c.code}`, run: () => { m.activeCourseId = c.id; state.view = 'player'; render(); } });
-      }
-    });
-
-    // Views & Settings
-    if (can.manageSettings()) {
-      actions.push({ label: `${t('settings')} — ${t('moduleControl')}`, sub: 'Settings', run: () => { state.view = 'settings'; render(); } });
+    if (!isLiveAuthed()) {
+      const seen = new Set();
+      m.data.attendance.forEach((p) => {
+        if (!seen.has(p.name)) { seen.add(p.name); actions.push({ label: p.name, sub: `${tr.student} · ${p.ref}`, run: () => { state.view = 'attendance'; render(); } }); }
+      });
+      m.data.courses.forEach((c) => {
+        if (!seen.has(c.instructor)) { seen.add(c.instructor); actions.push({ label: c.instructor, sub: `${tr.teacher} · ${c.code}`, run: () => { ms().activeCourseId = c.id; state.view = 'player'; render(); } }); }
+      });
     }
+    if (can.manageSettings()) actions.push({ label: `${t('settings')} — ${t('moduleControl')}`, sub: 'Settings', run: () => { state.view = 'settings'; render(); } });
     actions.push({ label: t('overview'), sub: 'View', run: () => { state.view = 'overview'; render(); } });
     actions.push({ label: tr.assignments, sub: 'View', run: () => { state.view = 'assignments'; render(); } });
-    if (m.modules.certificates) actions.push({ label: t('certificates'), sub: 'View', run: () => { state.view = 'certificates'; render(); } });
-    if (m.modules.fees && can.viewFees()) actions.push({ label: t('fees'), sub: 'View', run: () => { state.view = 'fees'; render(); } });
-
-    // Modes
-    Object.values(window.PRISM_MODES).forEach((md) => {
-      actions.push({ label: `Switch to ${md.label}`, sub: 'Workspace Mode', run: () => switchMode(md.id) });
-    });
-
-    // Actions
+    if (mods.certificates) actions.push({ label: t('certificates'), sub: 'View', run: () => { state.view = 'certificates'; render(); } });
+    if (mods.fees && can.viewFees()) actions.push({ label: t('fees'), sub: 'View', run: () => { state.view = 'fees'; render(); } });
+    if (!isLiveAuthed()) {
+      Object.values(window.PRISM_MODES).forEach((md) => actions.push({ label: `Switch to ${md.label}`, sub: 'Workspace Mode', run: () => switchMode(md.id) }));
+    }
     actions.push({ label: 'Toggle Light / Dark Theme', sub: 'Appearance', run: () => { state.theme = state.theme === 'light' ? 'dark' : 'light'; render(); } });
     actions.push({ label: 'Switch Language (English / اردو RTL)', sub: 'Localization', run: () => { state.lang = state.lang === 'en' ? 'ur' : 'en'; render(); } });
-    if (can.createCourse()) {
-      actions.push({ label: `${t('createNew')} ${tr.course}`, sub: 'Action', run: () => document.getElementById('course-modal').classList.add('open') });
-    }
+    if (can.createCourse()) actions.push({ label: `${t('createNew')} ${tr.course}`, sub: 'Action', run: () => document.getElementById('course-modal').classList.add('open') });
     return actions;
   }
 
   function renderCmdResults(q) {
     const query = q.trim().toLowerCase();
-    const filtered = buildCmdActions()
-      .filter((a) => !query || a.label.toLowerCase().includes(query) || a.sub.toLowerCase().includes(query))
-      .slice(0, 12);
+    const filtered = buildCmdActions().filter((a) => !query || a.label.toLowerCase().includes(query) || a.sub.toLowerCase().includes(query)).slice(0, 12);
     if (cmdIndex >= filtered.length) cmdIndex = 0;
     window.__cmdList = filtered;
     document.getElementById('cmd-results').innerHTML = filtered.length
@@ -1009,60 +1289,41 @@
   document.getElementById('sidebar-close-btn').addEventListener('click', closeSidebar);
   document.getElementById('sidebar-backdrop').addEventListener('click', closeSidebar);
 
-  document.getElementById('mode-select').addEventListener('change', (e) => { switchMode(e.target.value); closeSidebar(); });
-  document.getElementById('mobile-role-select').addEventListener('change', (e) => {
-    state.role = e.target.value;
-    showToast(`Role: ${state.role}`);
-    closeSidebar();
-    render();
+  document.getElementById('mode-select').addEventListener('change', async (e) => {
+    if (isLiveAuthed()) {
+      live.activeOrgId = e.target.value;
+      closeSidebar();
+      await refreshLiveData();
+    } else {
+      switchMode(e.target.value);
+      closeSidebar();
+    }
   });
+  document.getElementById('mobile-role-select').addEventListener('change', (e) => { state.role = e.target.value; showToast(`Role: ${state.role}`); closeSidebar(); render(); });
   document.getElementById('search-trigger').addEventListener('click', openCmdPalette);
-  document.getElementById('lang-toggle').addEventListener('click', () => {
-    state.lang = state.lang === 'en' ? 'ur' : 'en';
-    showToast(state.lang === 'ur' ? 'اردو (RTL) آن' : 'English (LTR) active');
+  document.getElementById('btn-auth-footer').addEventListener('click', async () => {
+    await DB.signOut();
+    live.session = null; live.orgs = []; live.activeOrgId = null;
+    showToast(t('signOut'));
     render();
   });
-  document.getElementById('theme-toggle').addEventListener('click', () => {
-    state.theme = state.theme === 'light' ? 'dark' : 'light';
-    render();
-  });
+  document.getElementById('lang-toggle').addEventListener('click', () => { state.lang = state.lang === 'en' ? 'ur' : 'en'; showToast(state.lang === 'ur' ? 'اردو (RTL)' : 'English (LTR)'); render(); });
+  document.getElementById('theme-toggle').addEventListener('click', () => { state.theme = state.theme === 'light' ? 'dark' : 'light'; render(); });
 
   document.addEventListener('keydown', (e) => {
     const cmdOpen = document.getElementById('cmd-modal').classList.contains('open');
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      openCmdPalette();
-      return;
-    }
-    if (e.key === 'Escape') {
-      document.querySelectorAll('.backdrop.open').forEach((b) => b.classList.remove('open'));
-      return;
-    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openCmdPalette(); return; }
+    if (e.key === 'Escape') { document.querySelectorAll('.backdrop.open').forEach((b) => b.classList.remove('open')); return; }
     if (cmdOpen) {
       const list = window.__cmdList || [];
-      if (e.key === 'ArrowDown' && list.length) {
-        e.preventDefault();
-        cmdIndex = (cmdIndex + 1) % list.length;
-        renderCmdResults(document.getElementById('cmd-input').value);
-      } else if (e.key === 'ArrowUp' && list.length) {
-        e.preventDefault();
-        cmdIndex = (cmdIndex - 1 + list.length) % list.length;
-        renderCmdResults(document.getElementById('cmd-input').value);
-      } else if (e.key === 'Enter' && list[cmdIndex]) {
-        e.preventDefault();
-        const act = list[cmdIndex];
-        document.getElementById('cmd-modal').classList.remove('open');
-        act.run();
-      }
+      if (e.key === 'ArrowDown' && list.length) { e.preventDefault(); cmdIndex = (cmdIndex + 1) % list.length; renderCmdResults(document.getElementById('cmd-input').value); }
+      else if (e.key === 'ArrowUp' && list.length) { e.preventDefault(); cmdIndex = (cmdIndex - 1 + list.length) % list.length; renderCmdResults(document.getElementById('cmd-input').value); }
+      else if (e.key === 'Enter' && list[cmdIndex]) { e.preventDefault(); const act = list[cmdIndex]; document.getElementById('cmd-modal').classList.remove('open'); act.run(); }
     }
   });
+  document.getElementById('cmd-input').addEventListener('input', (e) => { cmdIndex = 0; renderCmdResults(e.target.value); });
 
-  document.getElementById('cmd-input').addEventListener('input', (e) => {
-    cmdIndex = 0;
-    renderCmdResults(e.target.value);
-  });
-
-  document.addEventListener('click', (e) => {
+  document.addEventListener('click', async (e) => {
     const closeTarget = e.target.closest('[data-close-modal]');
     if (closeTarget) { document.getElementById(closeTarget.dataset.closeModal).classList.remove('open'); return; }
     if (e.target.classList.contains('backdrop')) { e.target.classList.remove('open'); return; }
@@ -1072,70 +1333,63 @@
       const target = openModalBtn.dataset.openModal;
       if (target === 'course-modal' && !can.createCourse()) return;
       if (target === 'lesson-modal' && !can.addLesson()) return;
+      if (target === 'auth-modal') { live.authError = ''; renderAuthModal(); }
+      syncModalLabels();
       document.getElementById(target).classList.add('open');
       return;
     }
 
-    const cmdBtn = e.target.closest('[data-cmd-idx]');
-    if (cmdBtn) {
-      const act = (window.__cmdList || [])[Number(cmdBtn.dataset.cmdIdx)];
-      document.getElementById('cmd-modal').classList.remove('open');
-      if (act) act.run();
-      return;
-    }
+    const authTab = e.target.closest('[data-auth-tab]');
+    if (authTab) { live.authTab = authTab.dataset.authTab; live.authError = ''; renderAuthModal(); return; }
 
-    const viewBtn = e.target.closest('[data-view]');
-    if (viewBtn) {
-      state.view = viewBtn.dataset.view;
-      closeSidebar();
+    if (e.target.closest('#btn-signout-modal')) {
+      await DB.signOut();
+      live.session = null; live.orgs = []; live.activeOrgId = null;
+      document.getElementById('auth-modal').classList.remove('open');
       render();
       return;
     }
+
+    if (e.target.closest('#btn-disconnect-sb')) {
+      DB.clearRuntimeConfig();
+      live.session = null; live.orgs = []; live.activeOrgId = null;
+      document.getElementById('auth-modal').classList.remove('open');
+      showToast(t('backendMock'));
+      render();
+      return;
+    }
+
+    const cmdBtn = e.target.closest('[data-cmd-idx]');
+    if (cmdBtn) { const act = (window.__cmdList || [])[Number(cmdBtn.dataset.cmdIdx)]; document.getElementById('cmd-modal').classList.remove('open'); if (act) act.run(); return; }
+
+    const viewBtn = e.target.closest('[data-view]');
+    if (viewBtn) { state.view = viewBtn.dataset.view; closeSidebar(); render(); return; }
 
     const modeBtn = e.target.closest('[data-mode]');
     if (modeBtn) { switchMode(modeBtn.dataset.mode); return; }
 
     const roleBtn = e.target.closest('[data-role]');
-    if (roleBtn) {
-      state.role = roleBtn.dataset.role;
-      showToast(`Role: ${roleBtn.dataset.role}`);
-      render();
-      return;
-    }
+    if (roleBtn) { state.role = roleBtn.dataset.role; showToast(`Role: ${state.role}`); render(); return; }
 
     const openCourse = e.target.closest('[data-open-course]');
     if (openCourse) {
-      const m = ms();
-      const c = m.data.courses.find((x) => x.id === openCourse.dataset.openCourse);
-      if (c) {
-        m.activeCourseId = c.id;
-        m.activeLessonId = (c.lessons[0] || {}).id;
-        state.view = 'player';
-        state.playerProgress = 25;
-        render();
-      }
+      const c = getActiveCoursesList().find((x) => x.id === openCourse.dataset.openCourse);
+      if (c) { ms().activeCourseId = c.id; ms().activeLessonId = (c.lessons[0] || {}).id || null; state.view = 'player'; render(); }
       return;
     }
 
     const jumpPlayer = e.target.closest('[data-jump-player]');
     if (jumpPlayer) {
-      const m = ms();
       const [cid, lid] = jumpPlayer.dataset.jumpPlayer.split(':');
-      m.activeCourseId = cid;
-      if (lid) m.activeLessonId = lid;
-      state.view = 'player';
-      render();
-      return;
+      ms().activeCourseId = cid;
+      if (lid) ms().activeLessonId = lid;
+      state.view = 'player'; render(); return;
     }
 
     const lessonBtn = e.target.closest('[data-select-lesson]');
     if (lessonBtn && lessonBtn.dataset.selectLesson) {
       ms().activeLessonId = lessonBtn.dataset.selectLesson;
-      state.playerProgress = 18;
-      state.playerPlaying = false;
-      clearInterval(playTimer);
-      render();
-      return;
+      state.playerProgress = 18; state.playerPlaying = false; clearInterval(playTimer); render(); return;
     }
 
     const tabBtn = e.target.closest('[data-player-tab]');
@@ -1145,8 +1399,8 @@
     if (quizBtn) {
       const lesson = getActiveLesson(getActiveCourse());
       const correct = lesson.checkpoint.correct === Number(quizBtn.dataset.quizAnswer);
-      showToast(correct ? 'Correct! +25 XP earned.' : 'Review the lesson summary and retry.');
-      if (correct) { state.xp += 25; saveState(); }
+      showToast(correct ? 'Correct! +25 XP' : 'Try reviewing the summary.');
+      if (correct && !isLiveAuthed()) { state.xp += 25; saveState(); }
       return;
     }
 
@@ -1154,11 +1408,23 @@
     if (aiPromptBtn) { pushAiReply(aiPromptBtn.dataset.aiPrompt); return; }
 
     if (e.target.closest('#toggle-lesson-complete')) {
-      const lesson = getActiveLesson(getActiveCourse());
-      lesson.completed = !lesson.completed;
-      if (lesson.completed) { state.xp += 50; showToast('Completed! +50 XP'); }
-      renderMain();
-      saveState();
+      const course = getActiveCourse();
+      const lesson = getActiveLesson(course);
+      if (!course || !lesson) return;
+      const nextCompleted = !lesson.completed;
+      if (isLiveAuthed()) {
+        try {
+          await DB.setLessonProgress({ orgId: activeOrg().id, containerId: course.id, lessonId: lesson.id, completed: nextCompleted });
+          await refreshLiveData();
+          showToast(nextCompleted ? t('completed') : t('pending'));
+        } catch (err) {
+          showToast(err.message);
+        }
+      } else {
+        lesson.completed = nextCompleted;
+        if (nextCompleted) { state.xp += 50; showToast(`${t('completed')} (+50 XP)`); }
+        renderMain(); saveState();
+      }
       return;
     }
 
@@ -1172,15 +1438,10 @@
           const lbl = document.getElementById('player-pct-label');
           if (sc) sc.value = state.playerProgress;
           if (lbl) lbl.textContent = `${state.playerProgress}%`;
-          if (state.playerProgress >= 100) {
-            state.playerPlaying = false;
-            clearInterval(playTimer);
-            renderMain();
-          }
+          if (state.playerProgress >= 100) { state.playerPlaying = false; clearInterval(playTimer); renderMain(); }
         }, 650);
       }
-      renderMain();
-      return;
+      renderMain(); return;
     }
 
     const assignRow = e.target.closest('[data-select-assignment]');
@@ -1190,61 +1451,73 @@
     if (filterBtn) { state.communityFilter = filterBtn.dataset.communityFilter; renderMain(); return; }
 
     const likeBtn = e.target.closest('[data-like-post]');
-    if (likeBtn) {
-      const post = ms().data.community.find((p) => p.id === likeBtn.dataset.likePost);
-      if (post) { post.liked = !post.liked; post.likes += post.liked ? 1 : -1; renderMain(); saveState(); }
-      return;
-    }
+    if (likeBtn) { const p = ms().data.community.find((x) => x.id === likeBtn.dataset.likePost); if (p) { p.liked = !p.liked; p.likes += p.liked ? 1 : -1; renderMain(); saveState(); } return; }
 
     const attBtn = e.target.closest('[data-att]');
-    if (attBtn) {
-      if (!can.markAttendance()) return;
-      const [id, st] = attBtn.dataset.att.split(':');
-      const row = ms().data.attendance.find((r) => r.id === id);
-      if (row) { row.status = st; showToast(`${row.name}: ${st}`); renderMain(); saveState(); }
-      return;
-    }
+    if (attBtn) { if (!can.markAttendance()) return; const [id, st] = attBtn.dataset.att.split(':'); const row = ms().data.attendance.find((r) => r.id === id); if (row) { row.status = st; showToast(`${row.name}: ${st}`); renderMain(); saveState(); } return; }
 
     const feeBtn = e.target.closest('[data-toggle-fee]');
-    if (feeBtn) {
-      if (!can.manageFees()) return;
-      const f = ms().data.fees.find((x) => x.id === feeBtn.dataset.toggleFee);
-      if (f) { f.status = f.status === 'paid' ? 'pending' : 'paid'; showToast(`${f.student}: ${f.status}`); renderMain(); saveState(); }
-      return;
-    }
+    if (feeBtn) { if (!can.manageFees()) return; const f = ms().data.fees.find((x) => x.id === feeBtn.dataset.toggleFee); if (f) { f.status = f.status === 'paid' ? 'pending' : 'paid'; showToast(`${f.student}: ${f.status}`); renderMain(); saveState(); } return; }
 
     if (e.target.closest('#issue-cert-btn')) {
       if (!can.issueCert()) return;
       const id = `PRM-2026-${Math.floor(1000 + Math.random() * 8999)}`;
       const course = getActiveCourse();
-      ms().data.certificates.unshift({
-        id,
-        learner: window.PRISM_ROLES.find((r) => r.id === state.role).user,
-        isMine: state.role === 'student',
-        course: course ? course.title : 'General Completion',
-        issued: 'Dec 31, 2026',
-        instructor: course ? course.instructor : 'Prism Admin',
-      });
-      showToast(`Issued sample cert ${id}`);
-      renderMain();
-      saveState();
-      return;
+      ms().data.certificates.unshift({ id, learner: window.PRISM_ROLES.find((r) => r.id === state.role).user, isMine: state.role === 'student', course: course ? course.title : 'Completion', issued: 'Dec 31, 2026', instructor: course ? course.instructor : 'Admin' });
+      showToast(id); renderMain(); saveState(); return;
     }
 
     const modToggle = e.target.closest('[data-toggle-module]');
     if (modToggle) {
       if (!can.manageSettings()) return;
       const key = modToggle.dataset.toggleModule;
-      const m = ms();
-      m.modules[key] = !m.modules[key];
-      showToast(`${key}: ${m.modules[key] ? 'ON' : 'OFF'}`);
-      render();
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          const nextMods = Object.assign({}, effectiveModules(), { [key]: !effectiveModules()[key] });
+          await DB.updateOrganizationModules(activeOrg().id, nextMods);
+          activeOrg().enabled_modules = nextMods;
+          showToast(`${key}: ${nextMods[key] ? 'ON' : 'OFF'}`);
+          render();
+        } catch (err) {
+          showToast(err.message);
+        }
+      } else {
+        ms().modules[key] = !ms().modules[key];
+        showToast(`${key}: ${ms().modules[key] ? 'ON' : 'OFF'}`);
+        render();
+      }
+      return;
+    }
+
+    if (e.target.closest('#btn-export-data')) {
+      try {
+        const res = await DB.exportMyData();
+        const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'prism-my-data.json';
+        a.click();
+        URL.revokeObjectURL(a.href);
+        showToast('Exported JSON');
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.closest('#btn-delete-data')) {
+      try {
+        await DB.requestDeleteMyData();
+        showToast('Deletion request logged');
+      } catch (err) {
+        showToast(err.message);
+      }
       return;
     }
 
     if (e.target.closest('#reset-demo-btn')) {
       if (!can.manageSettings()) return;
-      localStorage.removeItem(STORAGE_KEY);
+      DB.mock.clearState();
       state = defaultState();
       showToast('Demo data reset');
       render();
@@ -1257,9 +1530,8 @@
 
   document.addEventListener('change', (e) => {
     if (e.target.id === 'player-course-select') {
-      const m = ms();
-      const c = m.data.courses.find((x) => x.id === e.target.value);
-      if (c) { m.activeCourseId = c.id; m.activeLessonId = (c.lessons[0] || {}).id; renderMain(); saveState(); }
+      const c = getActiveCoursesList().find((x) => x.id === e.target.value);
+      if (c) { ms().activeCourseId = c.id; ms().activeLessonId = (c.lessons[0] || {}).id || null; renderMain(); saveState(); }
     }
   });
 
@@ -1274,32 +1546,130 @@
   function pushAiReply(promptText) {
     const m = ms();
     const lesson = getActiveLesson(getActiveCourse());
-    if (!m.aiMessages[lesson.id]) {
-      m.aiMessages[lesson.id] = [{ role: 'ai', text: `Preview tutor ready for "${lesson.title}".` }];
-    }
+    if (!lesson) return;
+    if (!m.aiMessages[lesson.id]) m.aiMessages[lesson.id] = [{ role: 'ai', text: `Preview tutor ready for "${lesson.title}".` }];
     m.aiMessages[lesson.id].push({ role: 'user', text: promptText });
     const reply = promptText.toLowerCase().includes('quiz')
-      ? `[Mock preview] Try this check: ${lesson.checkpoint ? lesson.checkpoint.question : 'Write one key takeaway from this lesson.'}`
-      : `[Mock preview] Summary of "${lesson.title}": ${lesson.summary}`;
+      ? `[Mock preview] ${lesson.checkpoint ? lesson.checkpoint.question : 'Write one key takeaway.'}`
+      : `[Mock preview] ${lesson.summary}`;
     m.aiMessages[lesson.id].push({ role: 'ai', text: reply });
     state.playerTab = 'ai';
-    renderMain();
-    saveState();
+    renderMain(); saveState();
   }
 
-  document.addEventListener('submit', (e) => {
+  document.addEventListener('submit', async (e) => {
     e.preventDefault();
     const m = ms();
+
+    if (e.target.id === 'supabase-cfg-form') {
+      try {
+        const supabaseUrl = document.getElementById('cfg-sb-url').value.trim();
+        const supabaseAnonKey = document.getElementById('cfg-sb-anon').value.trim();
+        DB.saveRuntimeConfig({ supabaseUrl, supabaseAnonKey });
+        document.getElementById('auth-modal').classList.remove('open');
+        showToast(DB.isSupabaseMode() ? t('backendLive') : t('backendMock'));
+        await refreshLiveData();
+      } catch (err) {
+        showToast(err.message === 'SERVICE_ROLE_FORBIDDEN' ? t('serviceRoleErr') : err.message);
+      }
+      return;
+    }
+
+    if (e.target.id === 'auth-form') {
+      try {
+        live.authError = '';
+        const email = document.getElementById('auth-email').value.trim();
+        const password = document.getElementById('auth-pass').value;
+        if (live.authTab === 'signup') {
+          await DB.signUp({
+            email, password,
+            fullName: document.getElementById('auth-name').value.trim(),
+            locale: document.getElementById('auth-locale').value,
+            timezone: document.getElementById('auth-tz').value.trim() || 'UTC',
+          });
+        } else {
+          await DB.signIn({ email, password });
+        }
+        document.getElementById('auth-modal').classList.remove('open');
+        await refreshLiveData();
+      } catch (err) {
+        live.authError = err.message || 'Auth error';
+        renderAuthModal();
+      }
+      return;
+    }
+
+    if (e.target.id === 'org-form') {
+      try {
+        const mode = document.getElementById('new-org-mode').value;
+        const org = await DB.createOrganization({
+          name: document.getElementById('new-org-name').value.trim(),
+          mode,
+          country: document.getElementById('new-org-country').value.trim().toUpperCase(),
+          currency: document.getElementById('new-org-currency').value.trim().toUpperCase(),
+          timezone: document.getElementById('new-org-tz').value.trim() || 'UTC',
+          defaultLocale: document.getElementById('new-org-locale').value,
+          enabledModules: window.PRISM_MODES[mode].defaultModules,
+        });
+        live.activeOrgId = org.id;
+        e.target.reset();
+        document.getElementById('org-modal').classList.remove('open');
+        await refreshLiveData();
+        showToast(org.name);
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.id === 'invite-form') {
+      try {
+        const res = await DB.inviteMember({
+          orgId: activeOrg().id,
+          email: document.getElementById('invite-email').value.trim(),
+          role: document.getElementById('invite-role').value,
+          containerId: document.getElementById('invite-container').value || null,
+        });
+        e.target.reset();
+        document.getElementById('invite-modal').classList.remove('open');
+        await refreshLiveData();
+        showToast(`${res.status}: ${res.email}`);
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
 
     if (e.target.id === 'course-form') {
       if (!can.createCourse()) return;
       const title = document.getElementById('new-course-title').value.trim();
       const code = document.getElementById('new-course-code').value.trim();
+      const priceMinor = Number(document.getElementById('new-course-price').value || 0);
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          const c = await DB.createContainer(activeOrg().id, {
+            title, code,
+            category: document.getElementById('new-course-category').value.trim() || 'General',
+            cohort: document.getElementById('new-course-cohort').value.trim(),
+            accent: document.getElementById('new-course-accent').value,
+            description: document.getElementById('new-course-desc').value.trim(),
+            priceMinor,
+            currency: activeOrg().currency,
+          });
+          await DB.createModule(activeOrg().id, c.id, 'Module 1', 0);
+          ms().activeCourseId = c.id;
+          e.target.reset();
+          document.getElementById('course-modal').classList.remove('open');
+          await refreshLiveData();
+          showToast(title);
+        } catch (err) {
+          showToast(err.message);
+        }
+        return;
+      }
       const id = `c-${Date.now()}`;
       m.data.courses.unshift({
-        id,
-        title,
-        code,
+        id, title, code,
         category: document.getElementById('new-course-category').value.trim() || 'General',
         instructor: window.PRISM_ROLES.find((r) => r.id === state.role).user,
         cohort: document.getElementById('new-course-cohort').value.trim() || 'New Cohort',
@@ -1308,7 +1678,7 @@
         description: document.getElementById('new-course-desc').value.trim() || 'Fresh curriculum ready to customize.',
         lessons: [{
           id: `l-${Date.now()}`, title: 'Welcome & Roadmap', duration: '08:00', type: 'video', completed: false,
-          summary: 'Overview of outcomes, schedule, and starter steps.',
+          summary: 'Overview of outcomes and starter steps.',
           checkpoint: { time: '04:00', question: 'Where do you save lesson notes?', options: ['Notes tab', 'Nowhere', 'Only on paper'], correct: 0 },
           resources: ['Syllabus.pdf'],
         }],
@@ -1320,21 +1690,78 @@
       return;
     }
 
+    if (e.target.id === 'module-form') {
+      if (!isLiveAuthed() || !activeOrg() || !can.addLesson()) return;
+      const course = getActiveCourse();
+      if (!course) return;
+      try {
+        await DB.createModule(activeOrg().id, course.id, document.getElementById('new-module-title').value.trim(), course.modules.length);
+        e.target.reset();
+        document.getElementById('module-modal').classList.remove('open');
+        await refreshLiveData();
+        showToast(t('addModule'));
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
     if (e.target.id === 'lesson-form') {
       if (!can.addLesson()) return;
       const course = getActiveCourse();
+      if (!course) return;
       const title = document.getElementById('new-lesson-title').value.trim();
+      const rawEmbed = document.getElementById('new-lesson-embed').value.trim();
+      let safeEmbed = '';
+      if (rawEmbed) {
+        try {
+          safeEmbed = DB.normalizeVideoEmbedUrl(rawEmbed);
+        } catch (_) {
+          showToast(t('invalidEmbedErr'));
+          return;
+        }
+      }
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          let modId = document.getElementById('new-lesson-module').value;
+          if (!modId) {
+            const firstMod = course.modules && course.modules[0];
+            if (firstMod) modId = firstMod.id;
+            else {
+              const createdMod = await DB.createModule(activeOrg().id, course.id, 'Module 1', 0);
+              modId = createdMod.id;
+            }
+          }
+          const created = await DB.createLesson(activeOrg().id, course.id, modId, {
+            title,
+            duration: document.getElementById('new-lesson-duration').value.trim() || '10:00',
+            lessonType: document.getElementById('new-lesson-type').value,
+            videoEmbedUrl: safeEmbed,
+            summary: document.getElementById('new-lesson-summary').value.trim(),
+            position: course.lessons.length,
+          });
+          ms().activeLessonId = created.id;
+          e.target.reset();
+          document.getElementById('lesson-modal').classList.remove('open');
+          await refreshLiveData();
+          showToast(title);
+        } catch (err) {
+          showToast(err.message);
+        }
+        return;
+      }
       const id = `l-${Date.now()}`;
       course.lessons.push({
         id, title,
         duration: document.getElementById('new-lesson-duration').value.trim() || '10:00',
         type: document.getElementById('new-lesson-type').value,
+        videoEmbedUrl: safeEmbed,
         completed: false,
         summary: document.getElementById('new-lesson-summary').value.trim() || 'New lesson content.',
         checkpoint: null,
         resources: ['Lesson-Notes.pdf'],
       });
-      m.activeLessonId = id;
+      ms().activeLessonId = id;
       e.target.reset();
       document.getElementById('lesson-modal').classList.remove('open');
       showToast(`Added: ${title}`);
@@ -1346,36 +1773,28 @@
       const txt = document.getElementById('note-input').value.trim();
       if (!txt) return;
       const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
       const mins = Math.floor((state.playerProgress / 100) * 14);
       const secs = String(Math.floor(((state.playerProgress / 100) * 840) % 60)).padStart(2, '0');
       m.data.notes[lesson.id] = m.data.notes[lesson.id] || [];
       m.data.notes[lesson.id].unshift({ id: `n-${Date.now()}`, time: `${String(mins).padStart(2, '0')}:${secs}`, text: txt });
-      showToast('Note saved');
-      renderMain();
-      saveState();
-      return;
+      showToast('Note saved'); renderMain(); saveState(); return;
     }
 
     if (e.target.id === 'ai-form') {
       const inp = document.getElementById('ai-input');
       if (!inp.value.trim()) return;
-      pushAiReply(inp.value.trim());
-      return;
+      pushAiReply(inp.value.trim()); return;
     }
 
     if (e.target.id === 'qa-form') {
       const txt = document.getElementById('qa-input').value.trim();
       if (!txt) return;
       const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
       m.data.qa[lesson.id] = m.data.qa[lesson.id] || [];
-      m.data.qa[lesson.id].unshift({
-        id: `q-${Date.now()}`, author: window.PRISM_ROLES.find((r) => r.id === state.role).user,
-        role: state.role, time: 'Just now', text: txt, reply: '',
-      });
-      showToast('Question posted');
-      renderMain();
-      saveState();
-      return;
+      m.data.qa[lesson.id].unshift({ id: `q-${Date.now()}`, author: window.PRISM_ROLES.find((r) => r.id === state.role).user, role: state.role, time: 'Just now', text: txt, reply: '' });
+      showToast('Question posted'); renderMain(); saveState(); return;
     }
 
     if (e.target.id === 'grade-form') {
@@ -1387,9 +1806,7 @@
       selected.status = 'graded';
       const next = m.data.assignments.find((a) => a.status === 'pending');
       if (next) m.selectedAssignmentId = next.id;
-      showToast(`Graded ${selected.student} (${selected.score}%)`);
-      render();
-      return;
+      showToast(`Graded ${selected.student} (${selected.score}%)`); render(); return;
     }
 
     if (e.target.id === 'student-submit-form') {
@@ -1397,10 +1814,7 @@
       if (!selected) return;
       selected.submissionText = document.getElementById('student-work-text').value.trim();
       selected.submittedAt = 'Just now';
-      showToast('Work submitted!');
-      renderMain();
-      saveState();
-      return;
+      showToast('Submitted'); renderMain(); saveState(); return;
     }
 
     if (e.target.id === 'post-form') {
@@ -1412,12 +1826,13 @@
         body: document.getElementById('post-body').value.trim(),
         likes: 1, liked: true, comments: 0,
       });
-      state.communityFilter = 'All';
-      showToast('Post published');
-      renderMain();
-      saveState();
+      state.communityFilter = 'All'; showToast('Published'); renderMain(); saveState();
     }
   });
 
   render();
+  if (DB.isSupabaseMode()) {
+    DB.onAuthStateChange(() => { refreshLiveData(); });
+    refreshLiveData();
+  }
 })();
