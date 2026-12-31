@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Prism — One Platform. Every Way of Learning.</title>
+<meta name="description" content="Prism is one adaptive LMS for schools, universities, academies, online course creators, companies, and independent learners — community, attendance, fees with manual receipts, QR-verifiable certificates, English and Urdu RTL, built for low bandwidth." />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpolygon points='16 6 26 24 6 24' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cline x1='16' y1='6' x2='20' y2='24' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E" />
+<style>
+  :root{
+    --bg:#f7f8f7; --surface:#ffffff; --surface2:#eef4f2; --text:#12211d; --muted:#52655f;
+    --border:#dce6e2; --accent:#0f766e; --accent-ink:#ffffff; --accent-soft:#e0f2ef;
+    --amber:#b45309; --amber-soft:#fdf0dd; --shadow:0 10px 30px rgba(15,60,52,.10);
+    --radius:16px;
+  }
+  html[data-theme="dark"]{
+    --bg:#0c1412; --surface:#14201c; --surface2:#1a2a25; --text:#e8f2ee; --muted:#a7bcb4;
+    --border:#263b34; --accent:#2dd4bf; --accent-ink:#06231e; --accent-soft:#123b34;
+    --amber:#fbbf24; --amber-soft:#3a2c10; --shadow:0 10px 30px rgba(0,0,0,.35);
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Noto Nastaliq Urdu","Noto Naskh Arabic",sans-serif;
+    line-height:1.6;-webkit-text-size-adjust:100%}
+  a{color:var(--accent)}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+  header{position:sticky;top:0;z-index:10;background:var(--bg);border-bottom:1px solid var(--border)}
+  .nav{display:flex;align-items:center;gap:14px;padding:12px 0;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:20px;color:var(--text);text-decoration:none;margin-inline-end:auto}
+  .brand-mark{width:36px;height:36px;border-radius:10px;background:var(--accent);color:var(--accent-ink);
+    display:inline-flex;align-items:center;justify-content:center;flex:none}
+  .nav a.link{color:var(--muted);text-decoration:none;font-weight:600;font-size:14.5px}
+  .nav a.link:hover{color:var(--text)}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:12px;
+    padding:11px 20px;font-weight:700;font-size:15px;text-decoration:none;border:1px solid transparent;cursor:pointer}
+  .btn-primary{background:var(--accent);color:var(--accent-ink)}
+  .btn-ghost{background:var(--surface);color:var(--text);border-color:var(--border)}
+  .btn-sm{padding:8px 14px;font-size:14px;border-radius:10px}
+  .toggle{background:var(--surface);border:1px solid var(--border);color:var(--text);border-radius:10px;
+    padding:8px 12px;font-weight:700;cursor:pointer;font-size:14px}
+  .hero{padding:64px 0 44px;text-align:center}
+  .eyebrow{display:inline-block;background:var(--accent-soft);color:var(--accent);font-weight:700;
+    font-size:13px;padding:5px 14px;border-radius:999px;margin-bottom:18px}
+  h1{font-size:clamp(32px,6vw,54px);line-height:1.15;margin:0 0 16px;letter-spacing:-.5px}
+  h1 .hl{color:var(--accent)}
+  .lede{font-size:clamp(16px,2.6vw,19px);color:var(--muted);max-width:680px;margin:0 auto 28px}
+  .cta-row{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+  .hero-note{color:var(--muted);font-size:13.5px;margin-top:14px}
+  .mock{margin:44px auto 0;max-width:860px;background:var(--surface);border:1px solid var(--border);
+    border-radius:20px;box-shadow:var(--shadow);padding:20px;text-align:start}
+  .mock-head{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:16px;flex-wrap:wrap}
+  .dot{width:11px;height:11px;border-radius:50%}
+  .mock-title{font-weight:800}
+  .mock-sub{color:var(--muted);font-size:13px}
+  .mock-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+  .mock-card{background:var(--surface2);border-radius:14px;padding:14px}
+  .mock-card b{display:block;font-size:15px;margin-bottom:2px}
+  .mock-card span{color:var(--muted);font-size:13px}
+  section{padding:52px 0 8px}
+  h2{font-size:clamp(24px,4vw,34px);margin:0 0 10px;letter-spacing:-.3px}
+  .section-lede{color:var(--muted);max-width:640px;margin:0 0 28px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:22px}
+  .card .icon{width:42px;height:42px;border-radius:12px;background:var(--accent-soft);color:var(--accent);
+    display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px}
+  .card h3{margin:0 0 8px;font-size:17px}
+  .card p{margin:0;color:var(--muted);font-size:14.5px}
+  .tag{display:inline-block;background:var(--amber-soft);color:var(--amber);font-size:12px;font-weight:700;
+    padding:2px 10px;border-radius:999px;margin-top:12px}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;counter-reset:step}
+  .step{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:22px}
+  .step::before{counter-increment:step;content:counter(step);display:inline-flex;align-items:center;justify-content:center;
+    width:34px;height:34px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-weight:800;margin-bottom:12px}
+  .step h3{margin:0 0 8px;font-size:16.5px}
+  .step p{margin:0;color:var(--muted);font-size:14.5px}
+  .price-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;max-width:720px}
+  .price-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:26px}
+  .price-card.featured{border:2px solid var(--accent)}
+  .price{font-size:30px;font-weight:800;margin:8px 0 4px}
+  .price-card ul{margin:14px 0 20px;padding-inline-start:20px;color:var(--muted);font-size:14.5px}
+  .price-card li{margin:6px 0}
+  details{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px 20px;margin-bottom:12px}
+  summary{font-weight:700;cursor:pointer}
+  details p{color:var(--muted);margin:10px 0 2px;font-size:14.5px}
+  .final-cta{text-align:center;background:var(--surface);border:1px solid var(--border);
+    border-radius:20px;padding:44px 24px;margin:52px 0}
+  footer{border-top:1px solid var(--border);margin-top:52px;padding:28px 0 40px;color:var(--muted);font-size:14px}
+  .foot{display:flex;gap:16px;flex-wrap:wrap;align-items:center}
+  .foot nav{display:flex;gap:16px;flex-wrap:wrap;margin-inline-start:auto}
+  .foot a{color:var(--muted);text-decoration:none;font-weight:600}
+  @media (max-width:560px){
+    .hero{padding:44px 0 32px}
+    .nav a.link{display:none}
+    .btn{width:100%}
+    .cta-row .btn{width:auto;flex:1 1 160px}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="./landing.html" aria-label="Prism home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 20 2 20"></polygon><line x1="12" y1="2" x2="16" y2="20"></line><line x1="7" y1="12" x2="18" y2="12"></line></svg>
+      </span>
+      Prism
+    </a>
+    <a class="link" href="#modes" data-i18n="navModes">Modes</a>
+    <a class="link" href="#features" data-i18n="navFeatures">Features</a>
+    <a class="link" href="#how" data-i18n="navHow">How it works</a>
+    <a class="link" href="#pricing" data-i18n="navPricing">Pricing</a>
+    <a class="link" href="#faq" data-i18n="navFaq">FAQ</a>
+    <button class="toggle" id="lang-toggle" type="button" title="Switch language / direction">اردو</button>
+    <button class="toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">🌙</button>
+    <a class="btn btn-primary btn-sm" href="./index.html" data-i18n="navOpen">Open the app</a>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <div class="hero">
+    <span class="eyebrow" data-i18n="eyebrow">One adaptive LMS for every kind of teaching</span>
+    <h1><span data-i18n="heroA">One Platform.</span><br /><span class="hl" data-i18n="heroB">Every Way of Learning.</span></h1>
+    <p class="lede" data-i18n="lede">Prism reshapes itself around how you teach — school classes, university courses, academy batches, online courses, company training, or your own study space. One account, one workspace, only the tools you actually use.</p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="./index.html" data-i18n="ctaStart">Start free in the app</a>
+      <a class="btn btn-ghost" href="#modes" data-i18n="ctaModes">See the 6 modes</a>
+    </div>
+    <p class="hero-note" data-i18n="heroNote">No card needed to explore. The app opens with a demo workspace; sign up when you are ready to create your own.</p>
+
+    <div class="mock" aria-hidden="true">
+      <div class="mock-head">
+        <span class="dot" style="background:#f87171"></span>
+        <span class="dot" style="background:#fbbf24"></span>
+        <span class="dot" style="background:#34d399"></span>
+        <span class="mock-title">Prism</span>
+        <span class="mock-sub">— your workspace, your words for things</span>
+      </div>
+      <div class="mock-grid">
+        <div class="mock-card"><b>Courses &amp; lessons</b><span>Modules, video embeds, progress</span></div>
+        <div class="mock-card"><b>Community</b><span>Posts, likes, replies, XP</span></div>
+        <div class="mock-card"><b>Attendance</b><span>Present, late, absent, excused</span></div>
+        <div class="mock-card"><b>Fees</b><span>Manual receipts, verified by admin</span></div>
+        <div class="mock-card"><b>Certificates</b><span>QR code, public verification</span></div>
+        <div class="mock-card"><b>English + اردو</b><span>Full RTL, low-bandwidth friendly</span></div>
+      </div>
+    </div>
+  </div>
+
+  <section id="modes">
+    <h2>Six modes, one core</h2>
+    <p class="section-lede">Pick a workspace type and Prism changes its language, dashboard, and tools to match. Switch modes anytime — your data stays in one place.</p>
+    <div class="grid">
+      <div class="card"><h3>Schools &amp; Colleges</h3><p>Classes, subjects, attendance registers, fee ledgers, and parent-friendly simplicity for everyday school operations.</p></div>
+      <div class="card"><h3>Universities</h3><p>Course codes, semesters, assignments with a fast grader, and certificates students can prove anywhere.</p></div>
+      <div class="card"><h3>Academies &amp; Coaching</h3><p>Batches, daily tests, fee collection with JazzCash, EasyPaisa, and Raast receipts — built for how academies really run.</p></div>
+      <div class="card"><h3>Online Course Creators</h3><p>Sell and teach courses with a community feed, XP leaderboard, and lessons that keep learners coming back.</p></div>
+      <div class="card"><h3>Company Training</h3><p>Onboarding and compliance training with completion tracking, announcements, and verifiable certificates.</p></div>
+      <div class="card"><h3>Independent Learners</h3><p>Your own study space: goals, private lesson notes with timestamps, Q&amp;A, and a focus streak that keeps you honest.</p></div>
+    </div>
+  </section>
+
+  <section id="features">
+    <h2>Everything teaching needs, nothing it doesn't</h2>
+    <p class="section-lede">Formal tools and a living community side by side — with modules you can switch off when you don't need them.</p>
+    <div class="grid">
+      <div class="card">
+        <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+        <h3>Community &amp; XP</h3>
+        <p>Posts, likes, and replies with an XP leaderboard earned from real activity — lessons completed, assignments submitted, helping others.</p>
+      </div>
+      <div class="card">
+        <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg></span>
+        <h3>Fees with manual receipts</h3>
+        <p>Students pay by JazzCash, EasyPaisa, Raast, bank transfer, or cash, then submit the transaction reference. Admin verifies — no payment gateway required to start.</p>
+        <span class="tag">Pakistan-ready</span>
+      </div>
+      <div class="card">
+        <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+        <h3>Attendance &amp; grading</h3>
+        <p>Mark present, late, absent, or excused in seconds. Grade submissions with score and feedback, then jump straight to the next one.</p>
+      </div>
+      <div class="card">
+        <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.5 13l1.5 8-5-3-5 3 1.5-8"/></svg></span>
+        <h3>QR-verifiable certificates</h3>
+        <p>Every certificate carries a QR code linking to a public verification page. Anyone can confirm it is real — no login needed.</p>
+      </div>
+      <div class="card">
+        <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></span>
+        <h3>English + Urdu RTL</h3>
+        <p>The full interface flips between English and Urdu with proper right-to-left layout. More languages can be added on the same foundation.</p>
+      </div>
+      <div class="card">
+        <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
+        <h3>Fast on slow connections</h3>
+        <p>No heavy frameworks, no web fonts, no trackers. Prism is built to load quickly on modest phones and low-bandwidth networks, anywhere in the world.</p>
+      </div>
+      <div class="card">
+        <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+        <h3>Private by design</h3>
+        <p>Each organization's data is isolated at the database level. Students see only their own fees and attendance; private lesson notes are visible to no one else — not even admins.</p>
+      </div>
+      <div class="card">
+        <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
+        <h3>Focus lesson player</h3>
+        <p>Lesson, private timestamped notes, and Q&amp;A with accepted answers on one screen — built for concentration, not tab-hopping.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="how">
+    <h2>How it works</h2>
+    <p class="section-lede">From sign-up to your first class in minutes.</p>
+    <div class="steps">
+      <div class="step"><h3>Create your workspace</h3><p>Sign up, name your organization, and pick a mode — school, academy, creator, company, and more. Currency, timezone, and language are yours to set.</p></div>
+      <div class="step"><h3>Add courses &amp; people</h3><p>Build courses with modules and lessons, then invite teachers and students by email. Roles decide exactly what each person can see and do.</p></div>
+      <div class="step"><h3>Teach, track, collect</h3><p>Take attendance, set assignments, post announcements, and collect fees with manual receipts you verify yourself.</p></div>
+      <div class="step"><h3>Certify with proof</h3><p>Issue QR certificates learners can share anywhere. Employers and parents verify them on a public page in one scan.</p></div>
+    </div>
+  </section>
+
+  <section id="pricing">
+    <h2>Honest pricing</h2>
+    <p class="section-lede">Prism is young and growing. Start free; talk to us when you outgrow the starter workspace — we would rather agree a fair plan with you than hide fees in fine print.</p>
+    <div class="price-grid">
+      <div class="price-card featured">
+        <h3>Starter</h3>
+        <div class="price">Free</div>
+        <p style="color:var(--muted);margin:0">For trying Prism and running a small class or academy.</p>
+        <ul>
+          <li>One workspace, any of the 6 modes</li>
+          <li>Courses, lessons, assignments, attendance</li>
+          <li>Community, XP, announcements</li>
+          <li>Fees with manual receipt verification</li>
+          <li>QR-verifiable certificates</li>
+          <li>English + Urdu RTL</li>
+        </ul>
+        <a class="btn btn-primary" href="./index.html">Start free</a>
+      </div>
+      <div class="price-card">
+        <h3>Growing organizations</h3>
+        <div class="price">Talk to us</div>
+        <p style="color:var(--muted);margin:0">For larger schools, universities, and companies with specific needs.</p>
+        <ul>
+          <li>Help migrating classes and students</li>
+          <li>Custom domain and branding</li>
+          <li>Payment gateway guidance for your country</li>
+          <li>Priority support</li>
+        </ul>
+        <a class="btn btn-ghost" href="./index.html">Open the app first</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq">
+    <h2>Questions, answered straight</h2>
+    <p class="section-lede">No marketing fog.</p>
+    <details>
+      <summary>Is Prism really free to start?</summary>
+      <p>Yes. Create an account and a workspace and use the core tools. If paid plans arrive later, existing starter workspaces will be told clearly and in advance — nothing will be switched off without warning.</p>
+    </details>
+    <details>
+      <summary>Do I need a payment gateway to collect fees?</summary>
+      <p>No. Students pay you directly through JazzCash, EasyPaisa, Raast, bank transfer, or cash, then submit the transaction reference in Prism. You verify it and mark the fee paid. Gateway integrations can come later; manual receipts work today, anywhere.</p>
+    </details>
+    <details>
+      <summary>Can parents or employers verify a certificate?</summary>
+      <p>Yes. Each certificate has a QR code and a public verification link (for example <code>index.html?verify=YOUR-ID</code>). It shows only the holder, course, issue date, and validity — no account needed. Try it with a certificate issued in the app.</p>
+    </details>
+    <details>
+      <summary>Does it work in Urdu?</summary>
+      <p>The interface switches fully between English and Urdu with right-to-left layout. Course content you write stays in whatever language you write it.</p>
+    </details>
+    <details>
+      <summary>What about slow internet or older phones?</summary>
+      <p>Prism is deliberately lightweight: no heavy frameworks, no downloaded fonts, no trackers. It is designed to stay usable on low-bandwidth connections and modest devices.</p>
+    </details>
+    <details>
+      <summary>Is my organization's data separate from others?</summary>
+      <p>Yes. Isolation is enforced in the database itself, not just hidden in the interface. Members of one organization cannot read another organization's courses, fees, or student records.</p>
+    </details>
+    <details>
+      <summary>What is not ready yet?</summary>
+      <p>Honestly: online card payments, WhatsApp alerts, and an AI tutor are on the roadmap, not live today. The AI tutor in the app is clearly labeled a preview. Everything described as working on this page is working.</p>
+    </details>
+  </section>
+
+  <div class="final-cta">
+    <h2 data-i18n="finalTitle">Teach your way, starting today</h2>
+    <p class="section-lede" style="margin-inline:auto" data-i18n="finalLede">Open the app, look around the demo, then create your own workspace in minutes.</p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="./index.html" data-i18n="ctaStart2">Start free in the app</a>
+      <a class="btn btn-ghost" href="./index.html?verify=DOES-NOT-EXIST">See certificate verification</a>
+    </div>
+  </div>
+
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span><b style="color:var(--text)">Prism</b> — One Platform. Every Way of Learning.</span>
+    <nav>
+      <a href="#modes">Modes</a>
+      <a href="#features">Features</a>
+      <a href="#pricing">Pricing</a>
+      <a href="#faq">FAQ</a>
+      <a href="./index.html">Open the app</a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+(function () {
+  'use strict';
+  var root = document.documentElement;
+
+  /* Theme: follow the OS by default, toggle overrides for this visit. */
+  var themeBtn = document.getElementById('theme-toggle');
+  function applyTheme(t) {
+    root.setAttribute('data-theme', t);
+    themeBtn.textContent = t === 'dark' ? '☀️' : '🌙';
+  }
+  var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  applyTheme(prefersDark ? 'dark' : 'light');
+  themeBtn.addEventListener('click', function () {
+    applyTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+  });
+
+  /* Language: English <-> Urdu (RTL) for nav, hero, and closing CTA. */
+  var STRINGS = {
+    en: {
+      navModes: 'Modes', navFeatures: 'Features', navHow: 'How it works',
+      navPricing: 'Pricing', navFaq: 'FAQ', navOpen: 'Open the app',
+      eyebrow: 'One adaptive LMS for every kind of teaching',
+      heroA: 'One Platform.', heroB: 'Every Way of Learning.',
+      lede: 'Prism reshapes itself around how you teach — school classes, university courses, academy batches, online courses, company training, or your own study space. One account, one workspace, only the tools you actually use.',
+      ctaStart: 'Start free in the app', ctaModes: 'See the 6 modes',
+      heroNote: 'No card needed to explore. The app opens with a demo workspace; sign up when you are ready to create your own.',
+      finalTitle: 'Teach your way, starting today',
+      finalLede: 'Open the app, look around the demo, then create your own workspace in minutes.',
+      ctaStart2: 'Start free in the app'
+    },
+    ur: {
+      navModes: 'طریقے', navFeatures: 'خصوصیات', navHow: 'طریقہ کار',
+      navPricing: 'قیمت', navFaq: 'سوالات', navOpen: 'ایپ کھولیں',
+      eyebrow: 'ہر قسم کی تدریس کے لیے ایک ہی نظام',
+      heroA: 'ایک پلیٹ فارم۔', heroB: 'سیکھنے کا ہر طریقہ۔',
+      lede: 'Prism آپ کے پڑھانے کے انداز کے مطابق خود کو ڈھال لیتا ہے — اسکول کی کلاسیں، یونیورسٹی کے کورسز، اکیڈمی کے بیچ، آن لائن کورسز، کمپنی کی تربیت، یا آپ کی اپنی مطالعہ گاہ۔ ایک اکاؤنٹ، ایک ورک اسپیس، صرف وہی اوزار جو آپ واقعی استعمال کرتے ہیں۔',
+      ctaStart: 'ایپ میں مفت شروع کریں', ctaModes: '6 طریقے دیکھیں',
+      heroNote: 'دیکھنے کے لیے کارڈ کی ضرورت نہیں۔ ایپ ڈیمو ورک اسپیس کے ساتھ کھلتی ہے؛ جب تیار ہوں تو اپنا اکاؤنٹ بنائیں۔',
+      finalTitle: 'آج ہی اپنے انداز سے پڑھائیں',
+      finalLede: 'ایپ کھولیں، ڈیمو دیکھیں، پھر چند منٹ میں اپنی ورک اسپیس بنائیں۔',
+      ctaStart2: 'ایپ میں مفت شروع کریں'
+    }
+  };
+  var langBtn = document.getElementById('lang-toggle');
+  var lang = 'en';
+  function applyLang(next) {
+    lang = next;
+    var dict = STRINGS[lang];
+    var nodes = document.querySelectorAll('[data-i18n]');
+    for (var i = 0; i < nodes.length; i++) {
+      var key = nodes[i].getAttribute('data-i18n');
+      if (dict[key]) nodes[i].textContent = dict[key];
+    }
+    root.setAttribute('lang', lang === 'ur' ? 'ur' : 'en');
+    root.setAttribute('dir', lang === 'ur' ? 'rtl' : 'ltr');
+    langBtn.textContent = lang === 'ur' ? 'English' : 'اردو';
+  }
+  langBtn.addEventListener('click', function () {
+    applyLang(lang === 'en' ? 'ur' : 'en');
+  });
+})();
+</script>
+</body>
+</html>

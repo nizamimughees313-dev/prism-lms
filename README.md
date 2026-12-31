@@ -6,6 +6,8 @@ An adaptive, low-bandwidth, mobile-first Learning Management System (LMS) built 
 
 **Live site:** https://nizamimughees313-dev.github.io/prism-lms/ (`main` branch, GitHub Pages)
 
+**Landing page:** [`landing.html`](./landing.html) — standalone public marketing page (inline CSS/JS only, zero external requests/fonts/CDN, mobile-first, light/dark via `prefers-color-scheme` + toggle, EN/Urdu-RTL toggle for nav/hero/CTA). It links into the app (`index.html`) and the public certificate verify view (`index.html?verify=…`); the app topbar links back via “About”. Pricing is honest placeholder copy (Free starter, contact for plans — no invented prices, testimonials, logos, or stats).
+
 ## Phase 2B Status (Honest Breakdown)
 
 ### Wired to Live Supabase (when signed in; automatic Mock Mode fallback when signed out)
@@ -47,6 +49,7 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
 ## Project Structure
 ```text
 prism-lms/
+├── landing.html                  # Standalone public landing page (inline CSS/JS, zero external requests, EN/UR-RTL hero)
 ├── index.html                    # Shell + Auth/Org/Invite/Course/Module/Lesson/Assignment/Fee/Receipt/Announcement/Cert modals
 ├── styles.css                    # System font stack, Light/Dark, RTL, responsive 390px+
 ├── supabase-config.js            # Live project URL + public anon key (never service_role!)
