@@ -14,7 +14,7 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
 1. **Auth, Workspaces & Core Slice (Phase 2A):** Email/password auth, create organization (6 presets), invite members by email, create containers/modules/lessons (YouTube/Vimeo embed URL only), student lesson completion progress.
 2. **Assignments + Fast Grader (`assignments`, `submissions`):** Teacher/admin creates assignment (`#assignment-modal`), student submits text work, teacher/admin grades with score & feedback, student sees grade; self-grading is blocked by Postgres trigger.
 3. **Attendance Register (`attendance_records`):** Teacher/admin marks `present`/`late`/`absent`/`excused` per container and date (upserted on `(container_id, user_id, session_date)`); students see read-only own attendance.
-4. **Fees Ledger (`fee_records`):** Admin/owner creates fee records (`#fee-modal`) by entering a **major-unit amount** (e.g. `4900` = PKR 4,900) in the organization's ISO-4217 currency (PKR default); it is stored as **integer minor units** (never floats), verifies paid / marks pending; students see only their own records read-only; teachers cannot read fees.
+4. **Fees Ledger (`fee_records`):** Admin/owner creates fee records (`#fee-modal`) by entering a **major-unit amount** (e.g. `4900` = PKR 4,900) in the organization's ISO-4217 currency (PKR default); it is stored as **integer minor units** (never floats), verifies paid / marks pending; students see only their own records and submit a manual payment receipt (JazzCash/EasyPaisa/Raast/bank/cash + transaction reference + optional https receipt link) via the `submit_fee_receipt` SECURITY DEFINER RPC — status stays `pending` until an admin verifies, so students cannot mark themselves paid; teachers cannot read fees. **Live DB note:** run [`supabase/fee_receipt_rpc.sql`](./supabase/fee_receipt_rpc.sql) once in the Supabase SQL Editor (idempotent) before receipt submission works on an existing project; fresh installs get it from `schema.sql`.
 5. **Community Feed (`community_posts`):** Create, list (tag filter), and delete own posts (admin deletes any). Likes, replies, and XP leaderboard remain explicitly labeled as **Preview** (no backend columns in Phase 2B).
 6. **Certificates + Public `?verify=ID` View (`certificates` + `verify_certificate` RPC):** Issue certificates (`#cert-modal`), render real ISO QR SVGs pointing to `?verify=<ID>`, and verify publicly even while signed out via `verify_certificate(p_verify_id)` returning **only 5 fields**: `verify_id`, `holder_name`, `course_title`, `issued_at`, `is_valid`.
 
@@ -55,6 +55,7 @@ prism-lms/
 │   └── supabase.js               # Local @supabase/supabase-js@2.49.1 UMD
 ├── supabase/
 │   ├── schema.sql                # 17 tables, triggers, RPCs, grants, strict RLS policies
+│   ├── fee_receipt_rpc.sql       # Idempotent manual fee receipt RPC migration (run once live)
 │   ├── grant_fix.sql             # Idempotent least-privilege grant patch
 │   ├── rls_test_local.sql        # Local Postgres 16 cross-tenant & RBAC test
 │   └── verify_rls.mjs            # 29-assertion Supabase RLS test runner (native fetch)

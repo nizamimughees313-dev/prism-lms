@@ -377,6 +377,43 @@
     </div>
   </div>
 
+  <!-- Submit Fee Receipt Modal (student, manual JazzCash/EasyPaisa/Raast/bank/cash) -->
+  <div id="receipt-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="receipt-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="receipt-modal-title" class="modal-title">Submit Payment Receipt</h2>
+        <button class="icon-btn" type="button" data-close-modal="receipt-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="receipt-form" class="stack">
+        <input type="hidden" id="receipt-fee-id" />
+        <input type="hidden" id="receipt-fee-mode" value="live" />
+        <div>
+          <label class="field-label" id="lbl-r-method" for="receipt-method">Payment method</label>
+          <select id="receipt-method" class="select" required>
+            <option value="jazzcash">JazzCash</option>
+            <option value="easypaisa">EasyPaisa</option>
+            <option value="raast">Raast</option>
+            <option value="bank_transfer">Bank Transfer</option>
+            <option value="cash">Cash</option>
+            <option value="manual">Manual</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" id="lbl-r-reference" for="receipt-reference">Transaction reference / TID</label>
+          <input id="receipt-reference" class="input mono" maxlength="120" placeholder="e.g. JazzCash/EasyPaisa TID or Raast reference" />
+        </div>
+        <div>
+          <label class="field-label" id="lbl-r-url" for="receipt-url">Receipt link (optional)</label>
+          <input id="receipt-url" class="input mono" type="url" placeholder="https:// link to a screenshot/photo of the receipt" />
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-r-cancel" data-close-modal="receipt-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-r-submit">Submit receipt</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Issue Certificate Modal -->
   <div id="cert-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="cert-modal-title">
     <div class="modal">

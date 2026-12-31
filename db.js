@@ -720,6 +720,30 @@
     return data;
   }
 
+
+  const FEE_RECEIPT_METHODS = ['jazzcash', 'easypaisa', 'raast', 'bank_transfer', 'cash', 'manual'];
+
+  async function submitFeeReceipt(feeId, { method, receiptUrl = '', reference = '' } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const cleanMethod = String(method || '').trim().toLowerCase();
+    if (!FEE_RECEIPT_METHODS.includes(cleanMethod)) throw new Error('INVALID_PAYMENT_METHOD');
+    const cleanUrl = String(receiptUrl || '').trim();
+    if (cleanUrl && !/^https:\/\//i.test(cleanUrl)) throw new Error('RECEIPT_URL_MUST_BE_HTTPS');
+    const cleanRef = String(reference || '').trim();
+    if (cleanRef.length > 120) throw new Error('RECEIPT_REFERENCE_TOO_LONG');
+    if (!cleanRef && !cleanUrl) throw new Error('RECEIPT_REFERENCE_REQUIRED');
+    const { data, error } = await client.rpc('submit_fee_receipt', {
+      p_fee_id: feeId,
+      p_method: cleanMethod,
+      p_receipt_url: cleanUrl || null,
+      p_reference: cleanRef || null,
+    });
+    if (error) throw error;
+    return data;
+  }
+
   /* ---------------- Phase 2B: Community Feed ---------------- */
 
   async function createCommunityPost(orgId, { title, body = '', tag = 'Discussion', containerId = null }) {
@@ -848,6 +872,7 @@
     markAttendance,
     createFeeRecord,
     setFeeStatus,
+    submitFeeReceipt,
     createCommunityPost,
     deleteCommunityPost,
     buildVerifyUrl,

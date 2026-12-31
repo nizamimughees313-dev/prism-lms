@@ -1586,6 +1586,43 @@ tr:last-child td { border-bottom: none; }
     </div>
   </div>
 
+  <!-- Submit Fee Receipt Modal (student, manual JazzCash/EasyPaisa/Raast/bank/cash) -->
+  <div id="receipt-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="receipt-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="receipt-modal-title" class="modal-title">Submit Payment Receipt</h2>
+        <button class="icon-btn" type="button" data-close-modal="receipt-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="receipt-form" class="stack">
+        <input type="hidden" id="receipt-fee-id" />
+        <input type="hidden" id="receipt-fee-mode" value="live" />
+        <div>
+          <label class="field-label" id="lbl-r-method" for="receipt-method">Payment method</label>
+          <select id="receipt-method" class="select" required>
+            <option value="jazzcash">JazzCash</option>
+            <option value="easypaisa">EasyPaisa</option>
+            <option value="raast">Raast</option>
+            <option value="bank_transfer">Bank Transfer</option>
+            <option value="cash">Cash</option>
+            <option value="manual">Manual</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" id="lbl-r-reference" for="receipt-reference">Transaction reference / TID</label>
+          <input id="receipt-reference" class="input mono" maxlength="120" placeholder="e.g. JazzCash/EasyPaisa TID or Raast reference" />
+        </div>
+        <div>
+          <label class="field-label" id="lbl-r-url" for="receipt-url">Receipt link (optional)</label>
+          <input id="receipt-url" class="input mono" type="url" placeholder="https:// link to a screenshot/photo of the receipt" />
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-r-cancel" data-close-modal="receipt-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-r-submit">Submit receipt</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Issue Certificate Modal -->
   <div id="cert-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="cert-modal-title">
     <div class="modal">
@@ -4669,6 +4706,30 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     return data;
   }
 
+
+  const FEE_RECEIPT_METHODS = ['jazzcash', 'easypaisa', 'raast', 'bank_transfer', 'cash', 'manual'];
+
+  async function submitFeeReceipt(feeId, { method, receiptUrl = '', reference = '' } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const cleanMethod = String(method || '').trim().toLowerCase();
+    if (!FEE_RECEIPT_METHODS.includes(cleanMethod)) throw new Error('INVALID_PAYMENT_METHOD');
+    const cleanUrl = String(receiptUrl || '').trim();
+    if (cleanUrl && !/^https:\/\//i.test(cleanUrl)) throw new Error('RECEIPT_URL_MUST_BE_HTTPS');
+    const cleanRef = String(reference || '').trim();
+    if (cleanRef.length > 120) throw new Error('RECEIPT_REFERENCE_TOO_LONG');
+    if (!cleanRef && !cleanUrl) throw new Error('RECEIPT_REFERENCE_REQUIRED');
+    const { data, error } = await client.rpc('submit_fee_receipt', {
+      p_fee_id: feeId,
+      p_method: cleanMethod,
+      p_receipt_url: cleanUrl || null,
+      p_reference: cleanRef || null,
+    });
+    if (error) throw error;
+    return data;
+  }
+
   /* ---------------- Phase 2B: Community Feed ---------------- */
 
   async function createCommunityPost(orgId, { title, body = '', tag = 'Discussion', containerId = null }) {
@@ -4797,6 +4858,7 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     markAttendance,
     createFeeRecord,
     setFeeStatus,
+    submitFeeReceipt,
     createCommunityPost,
     deleteCommunityPost,
     buildVerifyUrl,
@@ -5201,7 +5263,7 @@ window.PRISM_I18N = {
     feesTitle: 'Fees & Payments',
     feesSub: 'Mock payment status preview supporting JazzCash, EasyPaisa, Raast, Bank Transfer, and Card/Stripe (no live gateway).',
     liveFeesSub: 'Live fee ledger with manual payment verification (JazzCash, EasyPaisa, Raast, Bank Transfer). No payment gateway is connected yet.',
-    liveStudentFeesSub: 'Your personal fee records (read-only). Payments are verified manually by your organization.',
+    liveStudentFeesSub: 'Your personal fee records. Pay via JazzCash, EasyPaisa, Raast or bank, submit the receipt here, and your organization verifies it manually.',
     studentFeesSub: 'Your personal invoices (read-only preview — payment gateway not connected).',
     expectedTotal: 'Expected',
     collected: 'Collected',
@@ -5217,6 +5279,23 @@ window.PRISM_I18N = {
     verifyPaid: 'Verify Paid',
     markPending: 'Mark Pending',
     readOnly: 'Read-only',
+    submitReceipt: 'Submit receipt',
+    updateReceipt: 'Update receipt',
+    receiptSubmitted: 'Receipt submitted',
+    awaitingVerification: 'Awaiting verification',
+    paymentMethod: 'Payment method',
+    receiptReference: 'Transaction reference / TID',
+    receiptReferenceHint: 'e.g. JazzCash/EasyPaisa TID or Raast reference',
+    receiptLink: 'Receipt link (optional)',
+    receiptLinkHint: 'https:// link to a screenshot/photo of the receipt',
+    viewReceipt: 'View receipt',
+    bankTransfer: 'Bank Transfer',
+    cashMethod: 'Cash',
+    manualMethod: 'Manual',
+    receiptSubmittedToast: 'Receipt submitted — awaiting verification',
+    receiptInvalidUrl: 'Receipt link must start with https://',
+    receiptReferenceRequired: 'Enter the transaction reference or a receipt link',
+    receiptModalTitle: 'Submit Payment Receipt',
     certTitle: 'Verifiable Certificates',
     certSub: 'Scannable QR code encoding a sample verification URL (demo data — sign in for live certificates).',
     liveCertSub: 'Scannable QR code linking to the live public verification page for each certificate.',
@@ -5481,7 +5560,7 @@ window.PRISM_I18N = {
     feesTitle: 'فیس اور ادائیگیاں',
     feesSub: 'ڈیمو فیس ریکارڈ (JazzCash، EasyPaisa، Raast، بینک اور کارڈ — لائیو پیمنٹ گیٹ وے منسلک نہیں)۔',
     liveFeesSub: 'لائیو فیس ریکارڈ، ادائیگی کی دستی تصدیق کے ساتھ (JazzCash، EasyPaisa، Raast، بینک)۔ پیمنٹ گیٹ وے ابھی منسلک نہیں۔',
-    liveStudentFeesSub: 'آپ کے ذاتی فیس ریکارڈ (صرف دیکھنے کے لیے)۔ ادائیگی کی تصدیق آپ کی تنظیم دستی طور پر کرتی ہے۔',
+    liveStudentFeesSub: 'آپ کے ذاتی فیس ریکارڈ۔ JazzCash، EasyPaisa، Raast یا بینک سے ادائیگی کر کے رسید یہاں جمع کریں، تنظیم دستی طور پر تصدیق کرے گی۔',
     studentFeesSub: 'آپ کے ذاتی بل (صرف دیکھنے کے لیے — لائیو گیٹ وے منسلک نہیں)۔',
     expectedTotal: 'متوقع',
     collected: 'وصول شدہ',
@@ -5497,6 +5576,23 @@ window.PRISM_I18N = {
     verifyPaid: 'ادائیگی تصدیق کریں',
     markPending: 'باقی قرار دیں',
     readOnly: 'صرف پڑھیں',
+    submitReceipt: 'رسید جمع کریں',
+    updateReceipt: 'رسید تبدیل کریں',
+    receiptSubmitted: 'رسید جمع ہو گئی',
+    awaitingVerification: 'تصدیق کے منتظر',
+    paymentMethod: 'ادائیگی کا طریقہ',
+    receiptReference: 'ٹرانزیکشن حوالہ / TID',
+    receiptReferenceHint: 'مثلاً JazzCash/EasyPaisa TID یا Raast حوالہ',
+    receiptLink: 'رسید کا لنک (اختیاری)',
+    receiptLinkHint: 'رسید کی تصویر/اسکرین شاٹ کا https:// لنک',
+    viewReceipt: 'رسید دیکھیں',
+    bankTransfer: 'بینک ٹرانسفر',
+    cashMethod: 'نقد',
+    manualMethod: 'دستی',
+    receiptSubmittedToast: 'رسید جمع ہو گئی — تصدیق کے منتظر',
+    receiptInvalidUrl: 'رسید کا لنک https:// سے شروع ہونا چاہیے',
+    receiptReferenceRequired: 'ٹرانزیکشن حوالہ یا رسید کا لنک درج کریں',
+    receiptModalTitle: 'ادائیگی کی رسید جمع کریں',
     certTitle: 'تصدیق شدہ سرٹیفکیٹس',
     certSub: 'اسکین کے قابل QR کوڈ جو نمونہ تصدیقی لنک کھولتا ہے (ڈیمو ڈیٹا — لائیو سرٹیفکیٹ کے لیے لاگ ان کریں)۔',
     liveCertSub: 'اسکین کے قابل QR کوڈ جو ہر سرٹیفکیٹ کے لائیو عوامی تصدیقی صفحے سے منسلک ہے۔',
@@ -5731,6 +5827,7 @@ window.PRISM_MODE_DATA = {
       { id: 'sf-1', student: 'Amina Hassan', isMine: true, item: 'Grade 10 Term 2 Tuition', amount: 5500, method: 'JazzCash', date: 'Dec 28, 2026', status: 'paid' },
       { id: 'sf-2', student: 'Zain Ali', isMine: false, item: 'Grade 10 Term 2 Tuition', amount: 5500, method: 'Bank Challan', date: 'Dec 29, 2026', status: 'pending' },
       { id: 'sf-3', student: 'Fatima Javed', isMine: false, item: 'Lab & Library Fee', amount: 4500, method: 'EasyPaisa', date: 'Dec 26, 2026', status: 'paid' },
+      { id: 'sf-4', student: 'Amina Hassan', isMine: true, item: 'Grade 10 Transport Fee', amount: 2500, method: 'manual', date: 'Jan 02, 2027', status: 'pending' },
     ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 940, streak: 11, badge: 'Honor Roll' },
@@ -6363,6 +6460,17 @@ window.PRISM_MODE_DATA = {
     set('lbl-f-container', t('containerField'));
     set('btn-f-cancel', t('cancel'));
     set('btn-f-submit', t('create'));
+
+    set('receipt-modal-title', t('receiptModalTitle'));
+    set('lbl-r-method', t('paymentMethod'));
+    set('lbl-r-reference', t('receiptReference'));
+    set('lbl-r-url', t('receiptLink'));
+    set('btn-r-cancel', t('cancel'));
+    set('btn-r-submit', t('submitReceipt'));
+    const rRef = document.getElementById('receipt-reference');
+    if (rRef) rRef.placeholder = t('receiptReferenceHint');
+    const rUrl = document.getElementById('receipt-url');
+    if (rUrl) rUrl.placeholder = t('receiptLinkHint');
 
     set('cert-modal-title', t('issueCertTitle'));
     set('lbl-ct-member', t('memberField'));
@@ -7524,6 +7632,32 @@ window.PRISM_MODE_DATA = {
     `;
   }
 
+
+  function feeMethodLabel(method) {
+    const m = String(method || 'manual').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const map = {
+      jazzcash: 'JazzCash', easypaisa: 'EasyPaisa', raast: 'Raast',
+      bank_transfer: t('bankTransfer'), bank_challan: t('bankTransfer'),
+      cash: t('cashMethod'), manual: t('manualMethod'),
+    };
+    return map[m] || String(method || t('manualMethod'));
+  }
+
+  function feeReceiptSubmitted(f) {
+    return !!(f.receipt_submitted_at || f.receiptSubmittedAt || f.receipt_reference || f.receiptReference || f.receipt_url || f.receiptUrl);
+  }
+
+  function feeReceiptDetail(f) {
+    const ref = f.receipt_reference || f.receiptReference || '';
+    const url = f.receipt_url || f.receiptUrl || '';
+    if (!feeReceiptSubmitted(f)) return '';
+    return `<div class="small" style="margin-top:4px">
+      <span class="tag tag-amber">${esc(t('receiptSubmitted'))}</span>
+      ${ref ? `<div class="mono muted" style="margin-top:3px"><bdi dir="ltr">${esc(ref)}</bdi></div>` : ''}
+      ${url && /^https:\/\//i.test(url) ? `<div style="margin-top:3px"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(t('viewReceipt'))}</a></div>` : ''}
+    </div>`;
+  }
+
   function renderFees() {
     if (!can.viewFees()) return renderRestricted();
     const tr = terms();
@@ -7567,10 +7701,14 @@ window.PRISM_MODE_DATA = {
                 ${list.length ? list.map((f) => `<tr>
                   <td style="font-weight:600">${esc(memberMap[f.user_id] || f.user_id.slice(0, 8))}</td>
                   <td>${esc(f.item_label)}<div class="small muted mono"><bdi dir="ltr">${esc(DB.formatUtcInTz(f.created_at, tz, state.lang))}</bdi></div></td>
-                  <td><span class="tag">${esc(f.method)}</span></td>
+                  <td><span class="tag">${esc(feeMethodLabel(f.method))}</span>${feeReceiptDetail(f)}</td>
                   <td class="mono"><bdi dir="ltr">${esc(DB.formatMoney(f.amount_minor, f.currency, state.lang))}</bdi></td>
                   <td><span class="tag ${f.status === 'paid' ? 'tag-success' : 'tag-amber'}">${esc(f.status === 'paid' ? t('paid') : t('pending'))}</span></td>
-                  <td>${isAdmin ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-live-fee="${esc(f.id)}:${f.status === 'paid' ? 'pending' : 'paid'}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>` : `<span class="small muted">${esc(t('readOnly'))}</span>`}</td>
+                  <td>${isAdmin
+                    ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-live-fee="${esc(f.id)}:${f.status === 'paid' ? 'pending' : 'paid'}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
+                    : (f.status === 'pending'
+                      ? `<button type="button" class="btn btn-sm btn-primary" data-submit-receipt="live:${esc(f.id)}">${esc(feeReceiptSubmitted(f) ? t('updateReceipt') : t('submitReceipt'))}</button>`
+                      : `<span class="small muted">${esc(t('readOnly'))}</span>`)}</td>
                 </tr>`).join('') : `<tr><td colspan="6" class="muted">${esc(t('noMatches'))}</td></tr>`}
               </tbody>
             </table>
@@ -7603,10 +7741,14 @@ window.PRISM_MODE_DATA = {
               ${list.length ? list.map((f) => `<tr>
                 <td style="font-weight:600">${esc(f.student)}</td>
                 <td>${esc(f.item)}<div class="small muted">${esc(f.date)}</div></td>
-                <td><span class="tag">${esc(f.method)}</span></td>
+                <td><span class="tag">${esc(feeMethodLabel(f.method))}</span>${feeReceiptDetail(f)}</td>
                 <td class="mono"><bdi dir="ltr">${esc(DB.formatMoney(f.amount * 100, currency, state.lang))}</bdi></td>
                 <td><span class="tag ${f.status === 'paid' ? 'tag-success' : 'tag-amber'}">${esc(f.status === 'paid' ? t('paid') : t('pending'))}</span></td>
-                <td>${isAdmin ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-toggle-fee="${f.id}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>` : `<span class="small muted">${esc(t('readOnly'))}</span>`}</td>
+                <td>${isAdmin
+                  ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-toggle-fee="${f.id}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
+                  : (f.isMine && f.status === 'pending'
+                    ? `<button type="button" class="btn btn-sm btn-primary" data-submit-receipt="mock:${esc(f.id)}">${esc(feeReceiptSubmitted(f) ? t('updateReceipt') : t('submitReceipt'))}</button>`
+                    : `<span class="small muted">${esc(t('readOnly'))}</span>`)}</td>
               </tr>`).join('') : `<tr><td colspan="6" class="muted">${esc(t('noMatches'))}</td></tr>`}
             </tbody>
           </table>
@@ -7847,8 +7989,10 @@ window.PRISM_MODE_DATA = {
             const idx = live.slice[key].findIndex((x) => x.id === row.id);
             if (idx < 0) {
               if (append) live.slice[key].push(row); else live.slice[key].unshift(row);
-            } else if (key === 'certificates' && !live.slice[key][idx].instructor_name && row.instructor_name) {
-              live.slice[key][idx] = Object.assign({}, live.slice[key][idx], { instructor_name: row.instructor_name });
+            } else {
+              // Just-updated row (fee receipt/status, grade, cert instructor):
+              // keep its fields if the reload raced the write.
+              live.slice[key][idx] = Object.assign({}, live.slice[key][idx], row);
             }
           });
         });
@@ -8181,6 +8325,23 @@ window.PRISM_MODE_DATA = {
       } catch (err) {
         showToast(err.message);
       }
+      return;
+    }
+
+    const receiptBtn = e.target.closest('[data-submit-receipt]');
+    if (receiptBtn) {
+      const [mode, feeId] = receiptBtn.dataset.submitReceipt.split(':');
+      const fee = mode === 'live'
+        ? live.slice.fees.find((x) => x.id === feeId)
+        : ms().data.fees.find((x) => x.id === feeId);
+      document.getElementById('receipt-fee-id').value = feeId;
+      document.getElementById('receipt-fee-mode').value = mode;
+      const methodSel = document.getElementById('receipt-method');
+      const cur = String((fee && fee.method) || 'jazzcash').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      methodSel.value = [...methodSel.options].some((o) => o.value === cur) ? cur : 'jazzcash';
+      document.getElementById('receipt-reference').value = (fee && (fee.receipt_reference || fee.receiptReference)) || '';
+      document.getElementById('receipt-url').value = (fee && (fee.receipt_url || fee.receiptUrl)) || '';
+      document.getElementById('receipt-modal').classList.add('open');
       return;
     }
 
@@ -8684,6 +8845,41 @@ window.PRISM_MODE_DATA = {
         await refreshAfterCreate([['submissions', submitted]], t('workSubmitted'));
       } catch (err) {
         showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.id === 'receipt-form') {
+      const feeId = document.getElementById('receipt-fee-id').value;
+      const mode = document.getElementById('receipt-fee-mode').value;
+      const method = document.getElementById('receipt-method').value;
+      const reference = document.getElementById('receipt-reference').value.trim();
+      const receiptUrl = document.getElementById('receipt-url').value.trim();
+      if (receiptUrl && !/^https:\/\//i.test(receiptUrl)) { showToast(t('receiptInvalidUrl')); return; }
+      if (!reference && !receiptUrl) { showToast(t('receiptReferenceRequired')); return; }
+      try {
+        if (mode === 'live') {
+          if (!isLiveAuthed()) return;
+          const fee = await DB.submitFeeReceipt(feeId, { method, receiptUrl, reference });
+          document.getElementById('receipt-modal').classList.remove('open');
+          e.target.reset();
+          await refreshAfterCreate([['fees', fee]], t('receiptSubmittedToast'));
+        } else {
+          const f = ms().data.fees.find((x) => x.id === feeId);
+          if (!f || !f.isMine || f.status !== 'pending') return;
+          f.method = method;
+          f.receiptReference = reference;
+          f.receiptUrl = receiptUrl;
+          f.receiptSubmittedAt = new Date().toISOString();
+          document.getElementById('receipt-modal').classList.remove('open');
+          e.target.reset();
+          showToast(t('receiptSubmittedToast'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message === 'RECEIPT_URL_MUST_BE_HTTPS' ? t('receiptInvalidUrl')
+          : err.message === 'RECEIPT_REFERENCE_REQUIRED' ? t('receiptReferenceRequired')
+          : err.message);
       }
       return;
     }

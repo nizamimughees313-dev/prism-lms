@@ -329,6 +329,17 @@
     set('btn-f-cancel', t('cancel'));
     set('btn-f-submit', t('create'));
 
+    set('receipt-modal-title', t('receiptModalTitle'));
+    set('lbl-r-method', t('paymentMethod'));
+    set('lbl-r-reference', t('receiptReference'));
+    set('lbl-r-url', t('receiptLink'));
+    set('btn-r-cancel', t('cancel'));
+    set('btn-r-submit', t('submitReceipt'));
+    const rRef = document.getElementById('receipt-reference');
+    if (rRef) rRef.placeholder = t('receiptReferenceHint');
+    const rUrl = document.getElementById('receipt-url');
+    if (rUrl) rUrl.placeholder = t('receiptLinkHint');
+
     set('cert-modal-title', t('issueCertTitle'));
     set('lbl-ct-member', t('memberField'));
     set('lbl-ct-holder', t('holderNameField'));
@@ -1489,6 +1500,32 @@
     `;
   }
 
+
+  function feeMethodLabel(method) {
+    const m = String(method || 'manual').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const map = {
+      jazzcash: 'JazzCash', easypaisa: 'EasyPaisa', raast: 'Raast',
+      bank_transfer: t('bankTransfer'), bank_challan: t('bankTransfer'),
+      cash: t('cashMethod'), manual: t('manualMethod'),
+    };
+    return map[m] || String(method || t('manualMethod'));
+  }
+
+  function feeReceiptSubmitted(f) {
+    return !!(f.receipt_submitted_at || f.receiptSubmittedAt || f.receipt_reference || f.receiptReference || f.receipt_url || f.receiptUrl);
+  }
+
+  function feeReceiptDetail(f) {
+    const ref = f.receipt_reference || f.receiptReference || '';
+    const url = f.receipt_url || f.receiptUrl || '';
+    if (!feeReceiptSubmitted(f)) return '';
+    return `<div class="small" style="margin-top:4px">
+      <span class="tag tag-amber">${esc(t('receiptSubmitted'))}</span>
+      ${ref ? `<div class="mono muted" style="margin-top:3px"><bdi dir="ltr">${esc(ref)}</bdi></div>` : ''}
+      ${url && /^https:\/\//i.test(url) ? `<div style="margin-top:3px"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(t('viewReceipt'))}</a></div>` : ''}
+    </div>`;
+  }
+
   function renderFees() {
     if (!can.viewFees()) return renderRestricted();
     const tr = terms();
@@ -1532,10 +1569,14 @@
                 ${list.length ? list.map((f) => `<tr>
                   <td style="font-weight:600">${esc(memberMap[f.user_id] || f.user_id.slice(0, 8))}</td>
                   <td>${esc(f.item_label)}<div class="small muted mono"><bdi dir="ltr">${esc(DB.formatUtcInTz(f.created_at, tz, state.lang))}</bdi></div></td>
-                  <td><span class="tag">${esc(f.method)}</span></td>
+                  <td><span class="tag">${esc(feeMethodLabel(f.method))}</span>${feeReceiptDetail(f)}</td>
                   <td class="mono"><bdi dir="ltr">${esc(DB.formatMoney(f.amount_minor, f.currency, state.lang))}</bdi></td>
                   <td><span class="tag ${f.status === 'paid' ? 'tag-success' : 'tag-amber'}">${esc(f.status === 'paid' ? t('paid') : t('pending'))}</span></td>
-                  <td>${isAdmin ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-live-fee="${esc(f.id)}:${f.status === 'paid' ? 'pending' : 'paid'}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>` : `<span class="small muted">${esc(t('readOnly'))}</span>`}</td>
+                  <td>${isAdmin
+                    ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-live-fee="${esc(f.id)}:${f.status === 'paid' ? 'pending' : 'paid'}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
+                    : (f.status === 'pending'
+                      ? `<button type="button" class="btn btn-sm btn-primary" data-submit-receipt="live:${esc(f.id)}">${esc(feeReceiptSubmitted(f) ? t('updateReceipt') : t('submitReceipt'))}</button>`
+                      : `<span class="small muted">${esc(t('readOnly'))}</span>`)}</td>
                 </tr>`).join('') : `<tr><td colspan="6" class="muted">${esc(t('noMatches'))}</td></tr>`}
               </tbody>
             </table>
@@ -1568,10 +1609,14 @@
               ${list.length ? list.map((f) => `<tr>
                 <td style="font-weight:600">${esc(f.student)}</td>
                 <td>${esc(f.item)}<div class="small muted">${esc(f.date)}</div></td>
-                <td><span class="tag">${esc(f.method)}</span></td>
+                <td><span class="tag">${esc(feeMethodLabel(f.method))}</span>${feeReceiptDetail(f)}</td>
                 <td class="mono"><bdi dir="ltr">${esc(DB.formatMoney(f.amount * 100, currency, state.lang))}</bdi></td>
                 <td><span class="tag ${f.status === 'paid' ? 'tag-success' : 'tag-amber'}">${esc(f.status === 'paid' ? t('paid') : t('pending'))}</span></td>
-                <td>${isAdmin ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-toggle-fee="${f.id}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>` : `<span class="small muted">${esc(t('readOnly'))}</span>`}</td>
+                <td>${isAdmin
+                  ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-toggle-fee="${f.id}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
+                  : (f.isMine && f.status === 'pending'
+                    ? `<button type="button" class="btn btn-sm btn-primary" data-submit-receipt="mock:${esc(f.id)}">${esc(feeReceiptSubmitted(f) ? t('updateReceipt') : t('submitReceipt'))}</button>`
+                    : `<span class="small muted">${esc(t('readOnly'))}</span>`)}</td>
               </tr>`).join('') : `<tr><td colspan="6" class="muted">${esc(t('noMatches'))}</td></tr>`}
             </tbody>
           </table>
@@ -1812,8 +1857,10 @@
             const idx = live.slice[key].findIndex((x) => x.id === row.id);
             if (idx < 0) {
               if (append) live.slice[key].push(row); else live.slice[key].unshift(row);
-            } else if (key === 'certificates' && !live.slice[key][idx].instructor_name && row.instructor_name) {
-              live.slice[key][idx] = Object.assign({}, live.slice[key][idx], { instructor_name: row.instructor_name });
+            } else {
+              // Just-updated row (fee receipt/status, grade, cert instructor):
+              // keep its fields if the reload raced the write.
+              live.slice[key][idx] = Object.assign({}, live.slice[key][idx], row);
             }
           });
         });
@@ -2146,6 +2193,23 @@
       } catch (err) {
         showToast(err.message);
       }
+      return;
+    }
+
+    const receiptBtn = e.target.closest('[data-submit-receipt]');
+    if (receiptBtn) {
+      const [mode, feeId] = receiptBtn.dataset.submitReceipt.split(':');
+      const fee = mode === 'live'
+        ? live.slice.fees.find((x) => x.id === feeId)
+        : ms().data.fees.find((x) => x.id === feeId);
+      document.getElementById('receipt-fee-id').value = feeId;
+      document.getElementById('receipt-fee-mode').value = mode;
+      const methodSel = document.getElementById('receipt-method');
+      const cur = String((fee && fee.method) || 'jazzcash').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      methodSel.value = [...methodSel.options].some((o) => o.value === cur) ? cur : 'jazzcash';
+      document.getElementById('receipt-reference').value = (fee && (fee.receipt_reference || fee.receiptReference)) || '';
+      document.getElementById('receipt-url').value = (fee && (fee.receipt_url || fee.receiptUrl)) || '';
+      document.getElementById('receipt-modal').classList.add('open');
       return;
     }
 
@@ -2649,6 +2713,41 @@
         await refreshAfterCreate([['submissions', submitted]], t('workSubmitted'));
       } catch (err) {
         showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.id === 'receipt-form') {
+      const feeId = document.getElementById('receipt-fee-id').value;
+      const mode = document.getElementById('receipt-fee-mode').value;
+      const method = document.getElementById('receipt-method').value;
+      const reference = document.getElementById('receipt-reference').value.trim();
+      const receiptUrl = document.getElementById('receipt-url').value.trim();
+      if (receiptUrl && !/^https:\/\//i.test(receiptUrl)) { showToast(t('receiptInvalidUrl')); return; }
+      if (!reference && !receiptUrl) { showToast(t('receiptReferenceRequired')); return; }
+      try {
+        if (mode === 'live') {
+          if (!isLiveAuthed()) return;
+          const fee = await DB.submitFeeReceipt(feeId, { method, receiptUrl, reference });
+          document.getElementById('receipt-modal').classList.remove('open');
+          e.target.reset();
+          await refreshAfterCreate([['fees', fee]], t('receiptSubmittedToast'));
+        } else {
+          const f = ms().data.fees.find((x) => x.id === feeId);
+          if (!f || !f.isMine || f.status !== 'pending') return;
+          f.method = method;
+          f.receiptReference = reference;
+          f.receiptUrl = receiptUrl;
+          f.receiptSubmittedAt = new Date().toISOString();
+          document.getElementById('receipt-modal').classList.remove('open');
+          e.target.reset();
+          showToast(t('receiptSubmittedToast'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message === 'RECEIPT_URL_MUST_BE_HTTPS' ? t('receiptInvalidUrl')
+          : err.message === 'RECEIPT_REFERENCE_REQUIRED' ? t('receiptReferenceRequired')
+          : err.message);
       }
       return;
     }
