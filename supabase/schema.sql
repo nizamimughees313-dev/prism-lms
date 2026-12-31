@@ -742,10 +742,32 @@ begin
 end;
 $$;
 
--- Restrict RPC execute grants cleanly
+-- Restrict table & RPC grants cleanly (least privilege; RLS governs every row)
+grant usage on schema public to anon, authenticated;
+revoke all on all tables in schema public from anon;
+
+grant select, update on public.profiles to authenticated;
+grant select, update, delete on public.organizations to authenticated;
+grant select, insert, update, delete on public.memberships to authenticated;
+grant select, insert, delete on public.organization_invitations to authenticated;
+grant select, insert, update, delete on
+  public.containers,
+  public.modules,
+  public.lessons,
+  public.enrollments,
+  public.lesson_progress,
+  public.attendance_records,
+  public.assignments,
+  public.submissions,
+  public.fee_records,
+  public.certificates,
+  public.community_posts,
+  public.announcements
+to authenticated;
+grant select, insert on public.privacy_requests to authenticated;
+
 revoke all on function public.verify_certificate(text) from public;
 grant execute on function public.verify_certificate(text) to anon, authenticated;
-revoke all on table public.certificates from anon;
 
 revoke all on function public.create_organization_with_owner(text, text, char, char, text, text, jsonb) from public;
 grant execute on function public.create_organization_with_owner(text, text, char, char, text, text, jsonb) to authenticated;
