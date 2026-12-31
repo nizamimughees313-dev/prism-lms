@@ -1270,6 +1270,84 @@
     return data;
   }
 
+  /* ---------------- Lesson Resource Links (staff add; members open) ----------------
+     Links only for now (file upload/storage later). Type is auto-detected
+     from the URL here and re-derived by a Postgres trigger, so a client
+     cannot mislabel a resource. */
+
+  function detectResourceType(url) {
+    const v = String(url || '').toLowerCase();
+    if (/\.pdf($|[?#])/.test(v)) return 'pdf';
+    if (/(youtube\.com|youtu\.be|vimeo\.com)/.test(v)
+      || /\.(mp4|webm|mov|m4v)($|[?#])/.test(v)) return 'video';
+    if (/docs\.google\.com/.test(v)
+      || /\.(docx?|xlsx?|pptx?|txt|md|csv|rtf|odt)($|[?#])/.test(v)) return 'doc';
+    return 'link';
+  }
+
+  function cleanResourceTitle(title) {
+    const clean = String(title || '').trim();
+    if (!clean || clean.length > 180) throw new Error('INVALID_RESOURCE_TITLE');
+    return clean;
+  }
+
+  function cleanResourceUrl(url) {
+    const clean = String(url || '').trim();
+    if (!clean || clean.length > 2048 || /\s/.test(clean)) throw new Error('INVALID_RESOURCE_URL');
+    let parsed;
+    try { parsed = new URL(clean); } catch (e) { throw new Error('INVALID_RESOURCE_URL'); }
+    if (parsed.protocol !== 'https:' || !parsed.hostname
+      || (parsed.hostname !== 'localhost' && !parsed.hostname.includes('.'))) {
+      throw new Error('INVALID_RESOURCE_URL');
+    }
+    return clean;
+  }
+
+  async function listLessonResources(lessonId) {
+    if (!client) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('lesson_resources')
+      .select('*')
+      .eq('lesson_id', lessonId)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function createLessonResource({ orgId, lessonId, title, url } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const cleanUrl = cleanResourceUrl(url);
+    const { data, error } = await client
+      .from('lesson_resources')
+      .insert({
+        organization_id: orgId,
+        lesson_id: lessonId,
+        author_id: session.user.id,
+        title: cleanResourceTitle(title),
+        url: cleanUrl,
+        resource_type: detectResourceType(cleanUrl),
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteLessonResource(resourceId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { error } = await client
+      .from('lesson_resources')
+      .delete()
+      .eq('id', resourceId);
+    if (error) throw error;
+  }
+
   /* ---------------- Checkpoint Quizzes (correct answers server-only) ----------------
      quiz_questions (incl. correct_option) is staff-only under RLS. Students
      fetch questions via get_quiz_for_attempt (answers stripped) and submit
@@ -1538,6 +1616,10 @@
     createLessonAnswer,
     deleteLessonAnswer,
     acceptLessonAnswer,
+    detectResourceType,
+    listLessonResources,
+    createLessonResource,
+    deleteLessonResource,
     listLessonQuizzes,
     listQuizAttempts,
     listOrgQuizAttempts,

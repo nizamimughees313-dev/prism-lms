@@ -31,6 +31,8 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
 
 13. **Reports:** Per-student progress table (lessons completed %, assignments submitted/graded + average score, quiz attempts best/avg, attendance %, fees paid/pending counts) computed from the already-loaded live workspace slice plus org quiz attempts (`listOrgQuizAttempts`; RLS means students only receive their own). Admin/teacher see all students; students see only their own row. Printable (print CSS hides sidebar/topbar/buttons) and CSV export download. Mock mode computes from seed data (lessons % only for the demo student, others show —). No new SQL.
 
+14. **Lesson Resource Links (`lesson_resources`):** Focus Player Resources tab — staff (owner/admin/teacher) add a resource link (title + https URL) per lesson, every org member lists/opens them (new tab, `rel=noopener`), staff delete. Type (PDF/Video/Document/Link) is auto-detected from the URL in `db.js` and re-derived by a Postgres trigger so it cannot be mislabeled; URL must be https (checked in UI, `db.js`, and a table CHECK), same-org lesson guard trigger, RLS member-read / staff-write, own authored rows in `export_my_data()`. **Links only for now — file upload/storage comes later.** Mock mode normalizes seeded file names and simulates add/delete locally. **Live DB note:** run [`supabase/lesson_resources.sql`](./supabase/lesson_resources.sql) once in the Supabase SQL Editor (idempotent) before live resources work on an existing project; fresh installs get it from `schema.sql`.
+
 ### Verification Evidence (Separated Honestly by Environment)
 - **Live Supabase — `anon` security & RPC (re-verified in Phase 2B, Confirm email ON):**
   - Direct `anon` `SELECT` returned **`401`** on all 8 checked tables: `organizations`, `containers`, `assignments`, `submissions`, `attendance_records`, `fee_records`, `community_posts`, `certificates`.
@@ -71,13 +73,14 @@ prism-lms/
 │   ├── qrcode.js                 # Local MIT qrcode-generator@1.4.4
 │   └── supabase.js               # Local @supabase/supabase-js@2.49.1 UMD
 ├── supabase/
-│   ├── schema.sql                # 26 tables, triggers, RPCs, grants, strict RLS policies
+│   ├── schema.sql                # 27 tables, triggers, RPCs, grants, strict RLS policies
 │   ├── fee_receipt_rpc.sql       # Idempotent manual fee receipt RPC migration (run once live)
 │   ├── lesson_notes.sql          # Idempotent private lesson notes migration (run once live)
 │   ├── lesson_qa.sql             # Idempotent lesson Q&A migration (run once live)
 │   ├── community_social.sql      # Idempotent community likes/replies/XP migration (run once live)
 │   ├── quizzes.sql               # Idempotent checkpoint quizzes migration (run once live)
 │   ├── timetable.sql             # Idempotent weekly timetable migration (run once live)
+│   ├── lesson_resources.sql      # Idempotent lesson resource links migration (run once live)
 │   ├── member_management.sql     # Idempotent member management RPCs + guard trigger (run once live)
 │   ├── grant_fix.sql             # Idempotent least-privilege grant patch
 │   ├── rls_test_local.sql        # Local Postgres 16 cross-tenant & RBAC test

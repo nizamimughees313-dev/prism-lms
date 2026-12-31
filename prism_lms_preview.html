@@ -7,7 +7,7 @@
   <meta name="description" content="One adaptive Learning Management System for schools, universities, academies, online course creators, corporate training teams, and independent learners." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpolygon points='16 6 26 24 6 24' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cline x1='16' y1='6' x2='20' y2='24' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E" />
   <meta name="theme-color" content="#0f766e" />
-      <style>
+  <style>
 /* Prism Universal LMS — Design System & Responsive Styles */
 
 :root {
@@ -5372,6 +5372,84 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     return data;
   }
 
+  /* ---------------- Lesson Resource Links (staff add; members open) ----------------
+     Links only for now (file upload/storage later). Type is auto-detected
+     from the URL here and re-derived by a Postgres trigger, so a client
+     cannot mislabel a resource. */
+
+  function detectResourceType(url) {
+    const v = String(url || '').toLowerCase();
+    if (/\.pdf($|[?#])/.test(v)) return 'pdf';
+    if (/(youtube\.com|youtu\.be|vimeo\.com)/.test(v)
+      || /\.(mp4|webm|mov|m4v)($|[?#])/.test(v)) return 'video';
+    if (/docs\.google\.com/.test(v)
+      || /\.(docx?|xlsx?|pptx?|txt|md|csv|rtf|odt)($|[?#])/.test(v)) return 'doc';
+    return 'link';
+  }
+
+  function cleanResourceTitle(title) {
+    const clean = String(title || '').trim();
+    if (!clean || clean.length > 180) throw new Error('INVALID_RESOURCE_TITLE');
+    return clean;
+  }
+
+  function cleanResourceUrl(url) {
+    const clean = String(url || '').trim();
+    if (!clean || clean.length > 2048 || /\s/.test(clean)) throw new Error('INVALID_RESOURCE_URL');
+    let parsed;
+    try { parsed = new URL(clean); } catch (e) { throw new Error('INVALID_RESOURCE_URL'); }
+    if (parsed.protocol !== 'https:' || !parsed.hostname
+      || (parsed.hostname !== 'localhost' && !parsed.hostname.includes('.'))) {
+      throw new Error('INVALID_RESOURCE_URL');
+    }
+    return clean;
+  }
+
+  async function listLessonResources(lessonId) {
+    if (!client) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('lesson_resources')
+      .select('*')
+      .eq('lesson_id', lessonId)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function createLessonResource({ orgId, lessonId, title, url } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const cleanUrl = cleanResourceUrl(url);
+    const { data, error } = await client
+      .from('lesson_resources')
+      .insert({
+        organization_id: orgId,
+        lesson_id: lessonId,
+        author_id: session.user.id,
+        title: cleanResourceTitle(title),
+        url: cleanUrl,
+        resource_type: detectResourceType(cleanUrl),
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteLessonResource(resourceId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { error } = await client
+      .from('lesson_resources')
+      .delete()
+      .eq('id', resourceId);
+    if (error) throw error;
+  }
+
   /* ---------------- Checkpoint Quizzes (correct answers server-only) ----------------
      quiz_questions (incl. correct_option) is staff-only under RLS. Students
      fetch questions via get_quiz_for_attempt (answers stripped) and submit
@@ -5640,6 +5718,10 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     createLessonAnswer,
     deleteLessonAnswer,
     acceptLessonAnswer,
+    detectResourceType,
+    listLessonResources,
+    createLessonResource,
+    deleteLessonResource,
     listLessonQuizzes,
     listQuizAttempts,
     listOrgQuizAttempts,
@@ -6307,6 +6389,23 @@ window.PRISM_I18N = {
     qaBodyTooLong: 'Text is too long (max 2000 characters).',
     loadingQa: 'Loading questions…',
     qaLoadError: 'Could not load questions. Check that supabase/lesson_qa.sql has been applied.',
+    resourcesNotice: 'Resource links shared by your teachers for this lesson. File uploads come later — links for now.',
+    addResourceBtn: '+ Add Resource Link',
+    resourceTitleField: 'Resource title',
+    resourceUrlField: 'https:// link',
+    openResource: 'Open',
+    deleteResource: 'Delete',
+    resourceAdded: 'Resource link added',
+    resourceDeleted: 'Resource link deleted',
+    confirmDeleteResource: 'Delete this resource link?',
+    noResourcesYet: 'No resources for this lesson yet.',
+    loadingResources: 'Loading resources…',
+    resourcesLoadError: 'Could not load resources. Check that supabase/lesson_resources.sql has been applied.',
+    invalidResource: 'Add a title (max 180 characters) and a valid https:// link.',
+    resourceTypePdf: 'PDF',
+    resourceTypeVideo: 'Video',
+    resourceTypeDoc: 'Document',
+    resourceTypeLink: 'Link',
     membersTitle: 'Members',
     membersDesc: 'People in this workspace. Owners and admins can change roles or remove members; the owner cannot be changed or removed.',
     memberName: 'Name',
@@ -6756,6 +6855,23 @@ window.PRISM_I18N = {
     qaBodyTooLong: 'متن بہت لمبا ہے (زیادہ سے زیادہ 2000 حروف)۔',
     loadingQa: 'سوالات لوڈ ہو رہے ہیں…',
     qaLoadError: 'سوالات لوڈ نہیں ہو سکے۔ یقینی بنائیں کہ supabase/lesson_qa.sql لاگو ہو چکا ہے۔',
+    resourcesNotice: 'اس سبق کے لیے اساتذہ کے شیئر کردہ وسائل کے لنک۔ فائل اپ لوڈ بعد میں آئے گا — فی الحال لنک۔',
+    addResourceBtn: '+ وسیلہ لنک شامل کریں',
+    resourceTitleField: 'وسیلے کا عنوان',
+    resourceUrlField: 'https:// لنک',
+    openResource: 'کھولیں',
+    deleteResource: 'حذف کریں',
+    resourceAdded: 'وسیلہ لنک شامل ہو گیا',
+    resourceDeleted: 'وسیلہ لنک حذف ہو گیا',
+    confirmDeleteResource: 'یہ وسیلہ لنک حذف کر دیں؟',
+    noResourcesYet: 'اس سبق کے لیے ابھی کوئی وسیلہ نہیں۔',
+    loadingResources: 'وسائل لوڈ ہو رہے ہیں…',
+    resourcesLoadError: 'وسائل لوڈ نہیں ہو سکے۔ یقینی بنائیں کہ supabase/lesson_resources.sql لاگو ہو چکا ہے۔',
+    invalidResource: 'عنوان (زیادہ سے زیادہ 180 حروف) اور درست https:// لنک شامل کریں۔',
+    resourceTypePdf: 'PDF',
+    resourceTypeVideo: 'ویڈیو',
+    resourceTypeDoc: 'دستاویز',
+    resourceTypeLink: 'لنک',
     membersTitle: 'ارکان',
     membersDesc: 'اس ورک اسپیس کے افراد۔ مالک اور ایڈمن کردار بدل یا رکن ہٹا سکتے ہیں؛ مالک کو بدلا یا ہٹایا نہیں جا سکتا۔',
     memberName: 'نام',
@@ -7445,6 +7561,9 @@ window.PRISM_MODE_DATA = {
     lessonQa: {}, // lessonId -> { questions, answers } (live only)
     lessonQaLoading: {}, // lessonId -> true while fetching
     lessonQaError: {}, // lessonId -> true if fetch failed (e.g. migration not applied)
+    lessonResources: {}, // lessonId -> resource links (live only)
+    lessonResourcesLoading: {},
+    lessonResourcesError: {},
     lessonQuizzes: {}, // lessonId -> { quizzes, attempts } (live only)
     lessonQuizzesLoading: {},
     lessonQuizzesError: {},
@@ -7567,6 +7686,7 @@ window.PRISM_MODE_DATA = {
     issueCert: () => ['admin', 'teacher'].includes(effectiveRole()),
     createAnnouncement: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateQa: () => ['admin', 'teacher'].includes(effectiveRole()),
+    manageResources: () => ['admin', 'teacher'].includes(effectiveRole()),
     createQuiz: () => ['admin', 'teacher'].includes(effectiveRole()),
     manageTimetable: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateCommunity: () => ['admin', 'teacher'].includes(effectiveRole()),
@@ -8424,6 +8544,36 @@ window.PRISM_MODE_DATA = {
     return list;
   }
 
+  /* Lesson resource links: fetched per lesson on demand (live), cached in
+     live.lessonResources. Mock mode normalizes lesson.resources in place
+     (legacy seed strings become link objects without a URL). */
+  function ensureLessonResources(lessonId) {
+    if (!isLiveAuthed() || !activeOrg() || !lessonId) return;
+    if (live.lessonResources[lessonId] || live.lessonResourcesLoading[lessonId]) return;
+    live.lessonResourcesLoading[lessonId] = true;
+    DB.listLessonResources(lessonId)
+      .then((rows) => {
+        const existing = live.lessonResources[lessonId] || [];
+        const merged = (rows || []).slice();
+        existing.forEach((r) => { if (!merged.find((x) => x.id === r.id)) merged.unshift(r); });
+        live.lessonResources[lessonId] = merged;
+        delete live.lessonResourcesError[lessonId];
+      })
+      .catch(() => { live.lessonResourcesError[lessonId] = true; })
+      .finally(() => {
+        delete live.lessonResourcesLoading[lessonId];
+        if (state.view === 'player') renderMain();
+      });
+  }
+
+  function normalizeMockResources(lesson) {
+    if (!Array.isArray(lesson.resources)) lesson.resources = [];
+    lesson.resources = lesson.resources.map((r, i) => (typeof r === 'string'
+      ? { id: `${lesson.id}-seed-res-${i}`, title: r, url: '', resource_type: DB.detectResourceType(r) }
+      : r));
+    return lesson.resources;
+  }
+
   /* Checkpoint quizzes: fetched per lesson on demand (live), cached in
      live.lessonQuizzes. Questions/correct answers are never in this cache —
      attempt questions come from getQuizForAttempt without correct answers.
@@ -8598,6 +8748,15 @@ window.PRISM_MODE_DATA = {
             passed: Boolean(a.passed),
           })),
         }));
+    const liveResourcesMode = isLiveAuthed() && Boolean(activeOrg());
+    if (liveResourcesMode) ensureLessonResources(lesson.id);
+    const resourceList = liveResourcesMode
+      ? (live.lessonResources[lesson.id] || []).map((r) => ({
+          id: r.id, title: r.title, url: r.url, type: r.resource_type || DB.detectResourceType(r.url),
+        }))
+      : normalizeMockResources(lesson).map((r) => ({
+          id: r.id, title: r.title, url: r.url || '', type: r.resource_type || DB.detectResourceType(r.url || r.title),
+        }));
     const myMockName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
     const qaIsMine = (item) => liveQaMode
       ? Boolean(live.session && item.authorId === live.session.user.id)
@@ -8747,11 +8906,26 @@ window.PRISM_MODE_DATA = {
             : quizList.length ? quizList.map(quizCard).join('') : `<div class="small muted">${esc(t('noQuizzesYet'))}</div>`}
         </div>`;
       }
-      return `<div class="stack" style="gap:8px">
-        ${(lesson.resources || []).map((r) => `<div class="row-between" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px">
-          <span style="font-size:13px;font-weight:500">${esc(r)}</span>
-          <button type="button" class="btn btn-secondary btn-sm" data-toast="Saved demo file: ${esc(r)}">${esc(t('saveOffline'))}</button>
-        </div>`).join('')}
+      const resLoading = liveResourcesMode && live.lessonResourcesLoading[lesson.id] && !live.lessonResources[lesson.id];
+      const resError = liveResourcesMode && live.lessonResourcesError[lesson.id];
+      const typeLabel = (ty) => t(ty === 'pdf' ? 'resourceTypePdf' : ty === 'video' ? 'resourceTypeVideo' : ty === 'doc' ? 'resourceTypeDoc' : 'resourceTypeLink');
+      return `<div class="stack">
+        <div class="small muted">${esc(t('resourcesNotice'))}</div>
+        ${can.manageResources() ? `<form id="resource-form" class="stack">
+          <input id="resource-title" class="input" maxlength="180" placeholder="${esc(t('resourceTitleField'))}" />
+          <input id="resource-url" class="input" type="url" maxlength="2048" placeholder="${esc(t('resourceUrlField'))}" dir="ltr" />
+          <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-end">${esc(t('addResourceBtn'))}</button>
+        </form>` : ''}
+        ${resError ? `<div class="preview-notice">${esc(t('resourcesLoadError'))}</div>` : ''}
+        ${resLoading ? `<div class="small muted">${esc(t('loadingResources'))}</div>`
+          : resourceList.length ? resourceList.map((r) => `<div class="row-between" style="flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:8px">
+          <span style="font-size:13px;font-weight:500">${esc(r.title)} <span class="tag">${esc(typeLabel(r.type))}</span></span>
+          <span class="row" style="gap:6px">
+            ${r.url ? `<a class="btn btn-secondary btn-sm" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(t('openResource'))}</a>`
+              : `<button type="button" class="btn btn-secondary btn-sm" data-toast="Saved demo file: ${esc(r.title)}">${esc(t('saveOffline'))}</button>`}
+            ${can.manageResources() ? `<button type="button" class="btn btn-danger btn-sm" data-delete-resource="${esc(r.id)}">${esc(t('deleteResource'))}</button>` : ''}
+          </span>
+        </div>`).join('') : `<div class="small muted">${esc(t('noResourcesYet'))}</div>`}
       </div>`;
     };
 
@@ -8835,7 +9009,7 @@ window.PRISM_MODE_DATA = {
             ${mods.aiTutor ? `<button type="button" class="tab-btn ${state.playerTab === 'ai' ? 'active' : ''}" data-player-tab="ai">${esc(t('aiTutor'))}</button>` : ''}
             <button type="button" class="tab-btn ${state.playerTab === 'qa' ? 'active' : ''}" data-player-tab="qa">${esc(t('qa'))} (${qaList.length})</button>
             <button type="button" class="tab-btn ${state.playerTab === 'quiz' ? 'active' : ''}" data-player-tab="quiz">${esc(t('quizTab'))} (${quizList.length})</button>
-            <button type="button" class="tab-btn ${state.playerTab === 'resources' ? 'active' : ''}" data-player-tab="resources">${esc(t('resources'))}</button>
+            <button type="button" class="tab-btn ${state.playerTab === 'resources' ? 'active' : ''}" data-player-tab="resources">${esc(t('resources'))} (${resourceList.length})</button>
           </div>
           <div class="card-pad">${tabContent()}</div>
         </div>
@@ -10088,7 +10262,7 @@ window.PRISM_MODE_DATA = {
         live.orgs = [];
         live.activeOrgId = null;
         live.members = [];
-        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
+        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonResources = {}; live.lessonResourcesLoading = {}; live.lessonResourcesError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
         return;
       }
       const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
@@ -10226,7 +10400,7 @@ window.PRISM_MODE_DATA = {
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
-      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
+      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonResources = {}; live.lessonResourcesLoading = {}; live.lessonResourcesError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
       live.attendanceDateTouched = false;
       live.attendanceContainerId = null;
       closeSidebar();
@@ -10241,7 +10415,7 @@ window.PRISM_MODE_DATA = {
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
-    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
+    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonResources = {}; live.lessonResourcesLoading = {}; live.lessonResourcesError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
@@ -10685,6 +10859,29 @@ window.PRISM_MODE_DATA = {
           ms().data.quizzes[lesson.id] = normalizeMockQuizzes(lesson.id).filter((q) => q.id !== quizId);
           delete quizUi[quizId];
           showToast(t('quizDeleted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const deleteResourceBtn = e.target.closest('[data-delete-resource]');
+    if (deleteResourceBtn && can.manageResources()) {
+      const resourceId = deleteResourceBtn.dataset.deleteResource;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson || !resourceId) return;
+      if (!window.confirm(t('confirmDeleteResource'))) return;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteLessonResource(resourceId);
+          live.lessonResources[lesson.id] = (live.lessonResources[lesson.id] || []).filter((r) => r.id !== resourceId);
+          showToast(t('resourceDeleted'));
+          renderMain();
+        } else {
+          lesson.resources = normalizeMockResources(lesson).filter((r) => r.id !== resourceId);
+          showToast(t('resourceDeleted'));
           renderMain(); saveState();
         }
       } catch (err) {
@@ -11399,6 +11596,48 @@ window.PRISM_MODE_DATA = {
       });
       e.target.reset();
       showToast(t('answerPosted')); renderMain(); saveState(); return;
+    }
+
+    if (e.target.id === 'resource-form') {
+      if (!can.manageResources()) return;
+      const title = document.getElementById('resource-title').value.trim();
+      const url = document.getElementById('resource-url').value.trim();
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          const created = await DB.createLessonResource({
+            orgId: activeOrg().id, lessonId: lesson.id, title, url,
+          });
+          live.lessonResources[lesson.id] = live.lessonResources[lesson.id] || [];
+          if (!live.lessonResources[lesson.id].find((r) => r.id === created.id)) {
+            live.lessonResources[lesson.id].unshift(created);
+          }
+          delete live.lessonResourcesError[lesson.id];
+          e.target.reset();
+          showToast(t('resourceAdded'));
+          renderMain();
+        } catch (err) {
+          showToast(err.message === 'INVALID_RESOURCE_TITLE' || err.message === 'INVALID_RESOURCE_URL'
+            ? t('invalidResource') : err.message);
+        }
+        return;
+      }
+      // Mock: validate the same way db.js does (https URL, title length).
+      let valid = Boolean(title) && title.length <= 180 && url.length <= 2048 && !/\s/.test(url);
+      if (valid) {
+        try {
+          const parsed = new URL(url);
+          valid = parsed.protocol === 'https:' && Boolean(parsed.hostname)
+            && (parsed.hostname === 'localhost' || parsed.hostname.includes('.'));
+        } catch (err) { valid = false; }
+      }
+      if (!valid) { showToast(t('invalidResource')); return; }
+      normalizeMockResources(lesson).unshift({
+        id: `res-${Date.now()}`, title, url, resource_type: DB.detectResourceType(url),
+      });
+      e.target.reset();
+      showToast(t('resourceAdded')); renderMain(); saveState(); return;
     }
 
     if (e.target.id === 'quiz-form') {

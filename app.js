@@ -88,6 +88,9 @@
     lessonQa: {}, // lessonId -> { questions, answers } (live only)
     lessonQaLoading: {}, // lessonId -> true while fetching
     lessonQaError: {}, // lessonId -> true if fetch failed (e.g. migration not applied)
+    lessonResources: {}, // lessonId -> resource links (live only)
+    lessonResourcesLoading: {},
+    lessonResourcesError: {},
     lessonQuizzes: {}, // lessonId -> { quizzes, attempts } (live only)
     lessonQuizzesLoading: {},
     lessonQuizzesError: {},
@@ -210,6 +213,7 @@
     issueCert: () => ['admin', 'teacher'].includes(effectiveRole()),
     createAnnouncement: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateQa: () => ['admin', 'teacher'].includes(effectiveRole()),
+    manageResources: () => ['admin', 'teacher'].includes(effectiveRole()),
     createQuiz: () => ['admin', 'teacher'].includes(effectiveRole()),
     manageTimetable: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateCommunity: () => ['admin', 'teacher'].includes(effectiveRole()),
@@ -1067,6 +1071,36 @@
     return list;
   }
 
+  /* Lesson resource links: fetched per lesson on demand (live), cached in
+     live.lessonResources. Mock mode normalizes lesson.resources in place
+     (legacy seed strings become link objects without a URL). */
+  function ensureLessonResources(lessonId) {
+    if (!isLiveAuthed() || !activeOrg() || !lessonId) return;
+    if (live.lessonResources[lessonId] || live.lessonResourcesLoading[lessonId]) return;
+    live.lessonResourcesLoading[lessonId] = true;
+    DB.listLessonResources(lessonId)
+      .then((rows) => {
+        const existing = live.lessonResources[lessonId] || [];
+        const merged = (rows || []).slice();
+        existing.forEach((r) => { if (!merged.find((x) => x.id === r.id)) merged.unshift(r); });
+        live.lessonResources[lessonId] = merged;
+        delete live.lessonResourcesError[lessonId];
+      })
+      .catch(() => { live.lessonResourcesError[lessonId] = true; })
+      .finally(() => {
+        delete live.lessonResourcesLoading[lessonId];
+        if (state.view === 'player') renderMain();
+      });
+  }
+
+  function normalizeMockResources(lesson) {
+    if (!Array.isArray(lesson.resources)) lesson.resources = [];
+    lesson.resources = lesson.resources.map((r, i) => (typeof r === 'string'
+      ? { id: `${lesson.id}-seed-res-${i}`, title: r, url: '', resource_type: DB.detectResourceType(r) }
+      : r));
+    return lesson.resources;
+  }
+
   /* Checkpoint quizzes: fetched per lesson on demand (live), cached in
      live.lessonQuizzes. Questions/correct answers are never in this cache —
      attempt questions come from getQuizForAttempt without correct answers.
@@ -1241,6 +1275,15 @@
             passed: Boolean(a.passed),
           })),
         }));
+    const liveResourcesMode = isLiveAuthed() && Boolean(activeOrg());
+    if (liveResourcesMode) ensureLessonResources(lesson.id);
+    const resourceList = liveResourcesMode
+      ? (live.lessonResources[lesson.id] || []).map((r) => ({
+          id: r.id, title: r.title, url: r.url, type: r.resource_type || DB.detectResourceType(r.url),
+        }))
+      : normalizeMockResources(lesson).map((r) => ({
+          id: r.id, title: r.title, url: r.url || '', type: r.resource_type || DB.detectResourceType(r.url || r.title),
+        }));
     const myMockName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
     const qaIsMine = (item) => liveQaMode
       ? Boolean(live.session && item.authorId === live.session.user.id)
@@ -1390,11 +1433,26 @@
             : quizList.length ? quizList.map(quizCard).join('') : `<div class="small muted">${esc(t('noQuizzesYet'))}</div>`}
         </div>`;
       }
-      return `<div class="stack" style="gap:8px">
-        ${(lesson.resources || []).map((r) => `<div class="row-between" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px">
-          <span style="font-size:13px;font-weight:500">${esc(r)}</span>
-          <button type="button" class="btn btn-secondary btn-sm" data-toast="Saved demo file: ${esc(r)}">${esc(t('saveOffline'))}</button>
-        </div>`).join('')}
+      const resLoading = liveResourcesMode && live.lessonResourcesLoading[lesson.id] && !live.lessonResources[lesson.id];
+      const resError = liveResourcesMode && live.lessonResourcesError[lesson.id];
+      const typeLabel = (ty) => t(ty === 'pdf' ? 'resourceTypePdf' : ty === 'video' ? 'resourceTypeVideo' : ty === 'doc' ? 'resourceTypeDoc' : 'resourceTypeLink');
+      return `<div class="stack">
+        <div class="small muted">${esc(t('resourcesNotice'))}</div>
+        ${can.manageResources() ? `<form id="resource-form" class="stack">
+          <input id="resource-title" class="input" maxlength="180" placeholder="${esc(t('resourceTitleField'))}" />
+          <input id="resource-url" class="input" type="url" maxlength="2048" placeholder="${esc(t('resourceUrlField'))}" dir="ltr" />
+          <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-end">${esc(t('addResourceBtn'))}</button>
+        </form>` : ''}
+        ${resError ? `<div class="preview-notice">${esc(t('resourcesLoadError'))}</div>` : ''}
+        ${resLoading ? `<div class="small muted">${esc(t('loadingResources'))}</div>`
+          : resourceList.length ? resourceList.map((r) => `<div class="row-between" style="flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:8px">
+          <span style="font-size:13px;font-weight:500">${esc(r.title)} <span class="tag">${esc(typeLabel(r.type))}</span></span>
+          <span class="row" style="gap:6px">
+            ${r.url ? `<a class="btn btn-secondary btn-sm" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(t('openResource'))}</a>`
+              : `<button type="button" class="btn btn-secondary btn-sm" data-toast="Saved demo file: ${esc(r.title)}">${esc(t('saveOffline'))}</button>`}
+            ${can.manageResources() ? `<button type="button" class="btn btn-danger btn-sm" data-delete-resource="${esc(r.id)}">${esc(t('deleteResource'))}</button>` : ''}
+          </span>
+        </div>`).join('') : `<div class="small muted">${esc(t('noResourcesYet'))}</div>`}
       </div>`;
     };
 
@@ -1478,7 +1536,7 @@
             ${mods.aiTutor ? `<button type="button" class="tab-btn ${state.playerTab === 'ai' ? 'active' : ''}" data-player-tab="ai">${esc(t('aiTutor'))}</button>` : ''}
             <button type="button" class="tab-btn ${state.playerTab === 'qa' ? 'active' : ''}" data-player-tab="qa">${esc(t('qa'))} (${qaList.length})</button>
             <button type="button" class="tab-btn ${state.playerTab === 'quiz' ? 'active' : ''}" data-player-tab="quiz">${esc(t('quizTab'))} (${quizList.length})</button>
-            <button type="button" class="tab-btn ${state.playerTab === 'resources' ? 'active' : ''}" data-player-tab="resources">${esc(t('resources'))}</button>
+            <button type="button" class="tab-btn ${state.playerTab === 'resources' ? 'active' : ''}" data-player-tab="resources">${esc(t('resources'))} (${resourceList.length})</button>
           </div>
           <div class="card-pad">${tabContent()}</div>
         </div>
@@ -2731,7 +2789,7 @@
         live.orgs = [];
         live.activeOrgId = null;
         live.members = [];
-        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
+        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonResources = {}; live.lessonResourcesLoading = {}; live.lessonResourcesError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
         return;
       }
       const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
@@ -2869,7 +2927,7 @@
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
-      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
+      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonResources = {}; live.lessonResourcesLoading = {}; live.lessonResourcesError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
       live.attendanceDateTouched = false;
       live.attendanceContainerId = null;
       closeSidebar();
@@ -2884,7 +2942,7 @@
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
-    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
+    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; live.lessonResources = {}; live.lessonResourcesLoading = {}; live.lessonResourcesError = {}; live.lessonQuizzes = {}; live.lessonQuizzesLoading = {}; live.lessonQuizzesError = {}; clearCommunitySocial(); clearMemberManagement(); clearTimetable();
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
@@ -3328,6 +3386,29 @@
           ms().data.quizzes[lesson.id] = normalizeMockQuizzes(lesson.id).filter((q) => q.id !== quizId);
           delete quizUi[quizId];
           showToast(t('quizDeleted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const deleteResourceBtn = e.target.closest('[data-delete-resource]');
+    if (deleteResourceBtn && can.manageResources()) {
+      const resourceId = deleteResourceBtn.dataset.deleteResource;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson || !resourceId) return;
+      if (!window.confirm(t('confirmDeleteResource'))) return;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteLessonResource(resourceId);
+          live.lessonResources[lesson.id] = (live.lessonResources[lesson.id] || []).filter((r) => r.id !== resourceId);
+          showToast(t('resourceDeleted'));
+          renderMain();
+        } else {
+          lesson.resources = normalizeMockResources(lesson).filter((r) => r.id !== resourceId);
+          showToast(t('resourceDeleted'));
           renderMain(); saveState();
         }
       } catch (err) {
@@ -4042,6 +4123,48 @@
       });
       e.target.reset();
       showToast(t('answerPosted')); renderMain(); saveState(); return;
+    }
+
+    if (e.target.id === 'resource-form') {
+      if (!can.manageResources()) return;
+      const title = document.getElementById('resource-title').value.trim();
+      const url = document.getElementById('resource-url').value.trim();
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          const created = await DB.createLessonResource({
+            orgId: activeOrg().id, lessonId: lesson.id, title, url,
+          });
+          live.lessonResources[lesson.id] = live.lessonResources[lesson.id] || [];
+          if (!live.lessonResources[lesson.id].find((r) => r.id === created.id)) {
+            live.lessonResources[lesson.id].unshift(created);
+          }
+          delete live.lessonResourcesError[lesson.id];
+          e.target.reset();
+          showToast(t('resourceAdded'));
+          renderMain();
+        } catch (err) {
+          showToast(err.message === 'INVALID_RESOURCE_TITLE' || err.message === 'INVALID_RESOURCE_URL'
+            ? t('invalidResource') : err.message);
+        }
+        return;
+      }
+      // Mock: validate the same way db.js does (https URL, title length).
+      let valid = Boolean(title) && title.length <= 180 && url.length <= 2048 && !/\s/.test(url);
+      if (valid) {
+        try {
+          const parsed = new URL(url);
+          valid = parsed.protocol === 'https:' && Boolean(parsed.hostname)
+            && (parsed.hostname === 'localhost' || parsed.hostname.includes('.'));
+        } catch (err) { valid = false; }
+      }
+      if (!valid) { showToast(t('invalidResource')); return; }
+      normalizeMockResources(lesson).unshift({
+        id: `res-${Date.now()}`, title, url, resource_type: DB.detectResourceType(url),
+      });
+      e.target.reset();
+      showToast(t('resourceAdded')); renderMain(); saveState(); return;
     }
 
     if (e.target.id === 'quiz-form') {
