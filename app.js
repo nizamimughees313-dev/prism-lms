@@ -800,11 +800,17 @@
     }));
     const ungrouped = course.lessons.filter((l) => !known.has(l.moduleId));
     if (ungrouped.length) groups.push({ title: t('moduleField'), lessons: ungrouped });
-    return groups.map((g) => `
+    // Hide the auto-created empty "Module N" placeholder once real modules
+    // have lessons; genuinely empty named modules stay visible, cleanly.
+    const anyLessons = groups.some((g) => g.lessons.length);
+    const visible = anyLessons
+      ? groups.filter((g) => g.lessons.length || !/^module\s+\d+$/i.test(String(g.title).trim()))
+      : groups;
+    return visible.map((g) => `
       <h3 style="font-size:13px;margin:14px 0 6px">${esc(g.title)}</h3>
       ${g.lessons.length
         ? `<div class="lesson-list">${g.lessons.map(lessonRow).join('')}</div>`
-        : `<div class="small muted">${esc(t('noMatches'))}</div>`}
+        : `<div class="small muted">${esc(t('noLessonsInModule'))}</div>`}
     `).join('');
   }
 
@@ -1447,8 +1453,17 @@
       const memberMap = {};
       live.members.forEach((mb) => { memberMap[mb.user_id] = mb.full_name || mb.email; });
       const list = isAdmin ? live.slice.fees : live.slice.fees.filter((f) => f.user_id === live.session.user.id);
-      const collectedMinor = list.filter((f) => f.status === 'paid' && f.currency === orgCurrency).reduce((s, f) => s + f.amount_minor, 0);
-      const pendingMinor = list.filter((f) => f.status === 'pending' && f.currency === orgCurrency).reduce((s, f) => s + f.amount_minor, 0);
+      // Totals grouped per currency so mixed-currency fees are never excluded.
+      const totalsFor = (status) => {
+        const byCur = {};
+        list.filter((f) => !status || f.status === status).forEach((f) => {
+          const cur = f.currency || orgCurrency;
+          byCur[cur] = (byCur[cur] || 0) + (f.amount_minor || 0);
+        });
+        const curs = Object.keys(byCur).sort((a, b) => (a === orgCurrency ? -1 : b === orgCurrency ? 1 : a.localeCompare(b)));
+        if (!curs.length) return DB.formatMoney(0, orgCurrency, state.lang);
+        return curs.map((cur) => DB.formatMoney(byCur[cur], cur, state.lang)).join(' · ');
+      };
 
       return `
         <div class="page-header">
@@ -1456,8 +1471,9 @@
           ${isAdmin ? `<div class="header-actions"><button type="button" class="btn btn-primary" data-open-modal="fee-modal">${esc(t('newFeeBtn'))}</button></div>` : ''}
         </div>
         <section class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
-          <div class="card kpi-card"><div class="kpi-top">${esc(t('collected'))} (${esc(orgCurrency)})</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(collectedMinor, orgCurrency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('verifiedReceipts'))}</div></div>
-          <div class="card kpi-card"><div class="kpi-top">${esc(t('pendingTotal'))} (${esc(orgCurrency)})</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(pendingMinor, orgCurrency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('awaitingConfirm'))}</div></div>
+          <div class="card kpi-card"><div class="kpi-top">${esc(t('expectedTotal'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(totalsFor(null))}</bdi></div><div class="kpi-meta">${esc(t('totalRecords'))}: ${list.length}</div></div>
+          <div class="card kpi-card"><div class="kpi-top">${esc(t('collected'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(totalsFor('paid'))}</bdi></div><div class="kpi-meta">${esc(t('verifiedReceipts'))}</div></div>
+          <div class="card kpi-card"><div class="kpi-top">${esc(t('pendingTotal'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(totalsFor('pending'))}</bdi></div><div class="kpi-meta">${esc(t('awaitingConfirm'))}</div></div>
           <div class="card kpi-card"><div class="kpi-top">${esc(t('totalRecords'))}</div><div class="kpi-value">${list.length}</div><div class="kpi-meta">${esc(tr.students)}</div></div>
         </section>
         <div class="card" style="overflow:hidden">
@@ -1485,11 +1501,13 @@
     const m = ms();
     const list = isAdmin ? m.data.fees : m.data.fees.filter((f) => f.isMine);
     const currency = 'PKR';
+    const expectedMinor = list.reduce((s, f) => s + (f.amount * 100), 0);
     const collectedMinor = list.filter((f) => f.status === 'paid').reduce((s, f) => s + (f.amount * 100), 0);
     const pendingMinor = list.filter((f) => f.status === 'pending').reduce((s, f) => s + (f.amount * 100), 0);
     return `
       <div class="page-header"><div><h1 class="page-title">${esc(t('feesTitle'))}</h1><p class="page-subtitle">${esc(isAdmin ? t('feesSub') : t('studentFeesSub'))}</p></div></div>
       <section class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+        <div class="card kpi-card"><div class="kpi-top">${esc(t('expectedTotal'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(expectedMinor, currency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('totalRecords'))}: ${list.length}</div></div>
         <div class="card kpi-card"><div class="kpi-top">${esc(t('collected'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(collectedMinor, currency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('verifiedReceipts'))}</div></div>
         <div class="card kpi-card"><div class="kpi-top">${esc(t('pendingTotal'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(pendingMinor, currency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('awaitingConfirm'))}</div></div>
         <div class="card kpi-card"><div class="kpi-top">${esc(t('totalRecords'))}</div><div class="kpi-value">${list.length}</div><div class="kpi-meta">${esc(tr.students)}</div></div>
@@ -1871,7 +1889,7 @@
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [] };
-    showToast(t('signOut'));
+    showToast(t('signedOut'));
     render();
   });
   document.getElementById('lang-toggle').addEventListener('click', () => { state.lang = state.lang === 'en' ? 'ur' : 'en'; showToast(state.lang === 'ur' ? 'اردو (RTL)' : 'English (LTR)'); render(); });
@@ -2048,7 +2066,7 @@
           sessionDate: live.attendanceDate,
           status: st,
         });
-        await refreshAfterCreate([['attendance', rec]], st);
+        await refreshAfterCreate([['attendance', rec]], t(st));
       } catch (err) {
         showToast(err.message);
       }
@@ -2060,7 +2078,7 @@
       const [feeId, nextStatus] = liveFeeBtn.dataset.liveFee.split(':');
       try {
         const fee = await DB.setFeeStatus(feeId, nextStatus);
-        await refreshAfterCreate([['fees', fee]], nextStatus);
+        await refreshAfterCreate([['fees', fee]], t(nextStatus === 'paid' ? 'paid' : 'pending'));
       } catch (err) {
         showToast(err.message);
       }
@@ -2518,7 +2536,7 @@
           assignmentId: assignId,
           body: document.getElementById('live-student-work').value.trim(),
         });
-        await refreshAfterCreate([['submissions', submitted]], t('submitWork'));
+        await refreshAfterCreate([['submissions', submitted]], t('workSubmitted'));
       } catch (err) {
         showToast(err.message);
       }
@@ -2563,7 +2581,7 @@
         document.getElementById('cert-modal').classList.remove('open');
         await refreshAfterCreate(
           [['certificates', Object.assign({}, cert, { instructor_name: cert.instructor_name || instructorName })]],
-          cert.verify_id
+          `${t('certIssued')}: ${cert.verify_id}`
         );
       } catch (err) {
         showToast(err.message);
@@ -2581,7 +2599,7 @@
           });
           e.target.reset();
           state.communityFilter = 'All';
-          await refreshAfterCreate([['community', createdPost]], t('publishPost'));
+          await refreshAfterCreate([['community', createdPost]], t('postPublished'));
         } catch (err) {
           showToast(err.message);
         }
@@ -2595,7 +2613,7 @@
         body: document.getElementById('post-body').value.trim(),
         likes: 1, liked: true, comments: 0,
       });
-      state.communityFilter = 'All'; showToast('Published'); renderMain(); saveState();
+      state.communityFilter = 'All'; showToast(t('postPublished')); renderMain(); saveState();
     }
   });
 
