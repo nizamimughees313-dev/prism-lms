@@ -90,9 +90,10 @@
     verifyResult: null,
     verifyLoading: false,
     publicVerifyOpen: Boolean(urlVerifyId),
-    loading: false,
     authTab: 'signin',
     authError: '',
+    authNotice: '',
+    recovery: /type=recovery/.test(window.location.hash || ''),
   };
 
   function loadState() {
@@ -167,6 +168,29 @@
     el.classList.add('show');
     clearTimeout(showToast._t);
     showToast._t = setTimeout(() => el.classList.remove('show'), 2400);
+  }
+
+  function friendlyAuthError(err) {
+    const msg = String((err && err.message) || err || '');
+    const low = msg.toLowerCase();
+    if (msg === 'SUPABASE_NOT_CONFIGURED') return t('errNotConfigured');
+    if (msg === 'INVALID_EMAIL') return t('invalidEmail');
+    if (msg === 'PASSWORD_TOO_SHORT') return t('passwordTooShort');
+    if (low.includes('invalid login credentials')) return t('errInvalidCredentials');
+    if (low.includes('email not confirmed')) return t('errEmailNotConfirmed');
+    if (low.includes('already registered') || low.includes('already exists')) return t('errUserExists');
+    if (low.includes('rate limit')) return t('errRateLimit');
+    if (low.includes('password should be') || low.includes('password is too short')) return t('passwordTooShort');
+    if (low.includes('failed to fetch') || low.includes('network')) return t('errNetwork');
+    return msg || 'Auth error';
+  }
+
+  function openRecoveryDialog() {
+    live.recovery = true;
+    live.authError = '';
+    renderAuthModal();
+    const modal = document.getElementById('auth-modal');
+    if (modal) modal.classList.add('open');
   }
 
   function courseProgress(course) {
@@ -536,6 +560,27 @@
       </form>
     `;
 
+    if (live.recovery) {
+      body.innerHTML = `
+        <div style="font-weight:700">${esc(t('setNewPassword'))}</div>
+        ${live.authError ? `<div class="preview-notice">${esc(live.authError)}</div>` : ''}
+      ${live.authNotice ? `<div class="preview-notice">${esc(live.authNotice)}</div>` : ''}
+        <form id="recovery-form" class="stack">
+          <div>
+            <label class="field-label" for="recovery-pass">${esc(t('newPasswordField'))}</label>
+            <input id="recovery-pass" class="input" type="password" minlength="6" autocomplete="new-password" required />
+            <div class="small muted">${esc(t('passwordMinHint'))}</div>
+          </div>
+          <div>
+            <label class="field-label" for="recovery-pass2">${esc(t('confirmPasswordField'))}</label>
+            <input id="recovery-pass2" class="input" type="password" minlength="6" autocomplete="new-password" required />
+          </div>
+          <button type="submit" class="btn btn-primary">${esc(t('saveNewPassword'))}</button>
+        </form>
+      `;
+      return;
+    }
+
     if (isLiveAuthed()) {
       body.innerHTML = `
         <div class="card card-pad stack" style="gap:6px">
@@ -587,13 +632,15 @@
         ` : ''}
         <div>
           <label class="field-label" for="auth-email">${esc(t('emailField'))}</label>
-          <input id="auth-email" class="input" type="email" required />
+          <input id="auth-email" class="input" type="email" autocomplete="email" required />
         </div>
         <div>
           <label class="field-label" for="auth-pass">${esc(t('passwordField'))}</label>
-          <input id="auth-pass" class="input" type="password" minlength="6" required />
+          <input id="auth-pass" class="input" type="password" minlength="6" autocomplete="${live.authTab === 'signup' ? 'new-password' : 'current-password'}" required />
+          ${live.authTab === 'signup' ? `<div class="small muted">${esc(t('passwordMinHint'))}</div>` : ''}
         </div>
         <button type="submit" class="btn btn-primary">${esc(live.authTab === 'signup' ? t('signUpTab') : t('signInTab'))}</button>
+        ${live.authTab === 'signin' ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-forgot-password">${esc(t('forgotPassword'))}</button>` : ''}
       </form>
       ${configBlock}
     `;
@@ -1918,14 +1965,43 @@
       const target = openModalBtn.dataset.openModal;
       if (target === 'course-modal' && !can.createCourse()) return;
       if (target === 'lesson-modal' && !can.addLesson()) return;
-      if (target === 'auth-modal') { live.authError = ''; renderAuthModal(); }
+      if (target === 'auth-modal') { live.authError = ''; live.authNotice = ''; renderAuthModal(); }
       syncModalLabels();
       document.getElementById(target).classList.add('open');
       return;
     }
 
     const authTab = e.target.closest('[data-auth-tab]');
-    if (authTab) { live.authTab = authTab.dataset.authTab; live.authError = ''; renderAuthModal(); return; }
+    if (authTab) { live.authTab = authTab.dataset.authTab; live.authError = ''; live.authNotice = ''; renderAuthModal(); return; }
+
+    if (e.target.closest('#btn-forgot-password')) {
+      const emailEl = document.getElementById('auth-email');
+      const email = emailEl ? emailEl.value.trim() : '';
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        live.authError = email ? t('invalidEmail') : t('resetEmailHint');
+        live.authNotice = '';
+        renderAuthModal();
+        const el2 = document.getElementById('auth-email');
+        if (el2) { el2.value = email; el2.focus(); }
+        return;
+      }
+      try {
+        await DB.resetPassword(email);
+        live.authError = '';
+        live.authNotice = t('resetEmailSent');
+        renderAuthModal();
+        const el2 = document.getElementById('auth-email');
+        if (el2) el2.value = email;
+        showToast(t('resetEmailSent'));
+      } catch (err) {
+        live.authError = friendlyAuthError(err);
+        live.authNotice = '';
+        renderAuthModal();
+        const el2 = document.getElementById('auth-email');
+        if (el2) el2.value = email;
+      }
+      return;
+    }
 
     if (e.target.closest('#btn-signout-modal')) {
       await DB.signOut();
@@ -2238,26 +2314,60 @@
       return;
     }
 
+    if (e.target.id === 'recovery-form') {
+      const p1 = document.getElementById('recovery-pass').value;
+      const p2 = document.getElementById('recovery-pass2').value;
+      if (!p1 || p1.length < 6) { live.authError = t('passwordTooShort'); renderAuthModal(); return; }
+      if (p1 !== p2) { live.authError = t('passwordsMismatch'); renderAuthModal(); return; }
+      try {
+        await DB.updatePassword(p1);
+        live.recovery = false;
+        live.authError = '';
+        live.authNotice = '';
+        try { window.history.replaceState({}, '', window.location.pathname + window.location.search); } catch (_) {}
+        document.getElementById('auth-modal').classList.remove('open');
+        showToast(t('passwordUpdated'));
+        await refreshLiveData();
+        showToast(t('passwordUpdated'));
+      } catch (err) {
+        live.authError = friendlyAuthError(err);
+        renderAuthModal();
+      }
+      return;
+    }
+
     if (e.target.id === 'auth-form') {
+      const email = document.getElementById('auth-email').value.trim();
       try {
         live.authError = '';
-        const email = document.getElementById('auth-email').value.trim();
+        live.authNotice = '';
         const password = document.getElementById('auth-pass').value;
         if (live.authTab === 'signup') {
-          await DB.signUp({
+          if (!password || password.length < 6) throw new Error('PASSWORD_TOO_SHORT');
+          const res = await DB.signUp({
             email, password,
             fullName: document.getElementById('auth-name').value.trim(),
             locale: document.getElementById('auth-locale').value,
             timezone: document.getElementById('auth-tz').value.trim() || DB.detectTimezone(),
           });
+          if (!res || !res.session) {
+            live.authTab = 'signin';
+            live.authNotice = t('confirmEmailNotice');
+            renderAuthModal();
+            const el2 = document.getElementById('auth-email');
+            if (el2) el2.value = email;
+            return;
+          }
         } else {
           await DB.signIn({ email, password });
         }
         document.getElementById('auth-modal').classList.remove('open');
         await refreshLiveData();
       } catch (err) {
-        live.authError = err.message || 'Auth error';
+        live.authError = friendlyAuthError(err);
         renderAuthModal();
+        const el2 = document.getElementById('auth-email');
+        if (el2) el2.value = email;
       }
       return;
     }
@@ -2622,8 +2732,18 @@
     runPublicVerify(urlVerifyId);
   }
   if (DB.isSupabaseMode()) {
-    DB.onAuthStateChange(() => { refreshLiveData(); });
-    refreshLiveData();
+    DB.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') openRecoveryDialog();
+      refreshLiveData();
+    });
+    if (live.recovery) {
+      openRecoveryDialog();
+      DB.consumeRecoveryFromUrl()
+        .then(() => refreshLiveData())
+        .catch((err) => { live.authError = friendlyAuthError(err); renderAuthModal(); });
+    } else {
+      refreshLiveData();
+    }
   } else {
     live.booting = false;
     live.loading = false;

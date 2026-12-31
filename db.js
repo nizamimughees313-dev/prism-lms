@@ -316,6 +316,42 @@
     return data;
   }
 
+  async function resetPassword(email) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const clean = String(email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) throw new Error('INVALID_EMAIL');
+    const redirectTo = window.location.origin + window.location.pathname;
+    const { data, error } = await client.auth.resetPasswordForEmail(clean, { redirectTo });
+    if (error) throw error;
+    return data;
+  }
+
+  // detectSessionInUrl is off, so a recovery link's hash tokens must be
+  // exchanged for a session explicitly before updateUser can work.
+  async function consumeRecoveryFromUrl() {
+    if (!client) return false;
+    const hash = String(window.location.hash || '').replace(/^#/, '');
+    const params = new URLSearchParams(hash);
+    if (params.get('type') !== 'recovery') return false;
+    const accessToken = params.get('access_token');
+    const refreshToken = params.get('refresh_token');
+    if (!accessToken || !refreshToken) return false;
+    const { error } = await client.auth.setSession({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    });
+    if (error) throw error;
+    return true;
+  }
+
+  async function updatePassword(newPassword) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    if (!newPassword || String(newPassword).length < 6) throw new Error('PASSWORD_TOO_SHORT');
+    const { data, error } = await client.auth.updateUser({ password: String(newPassword) });
+    if (error) throw error;
+    return data;
+  }
+
   async function signOut() {
     if (!client) return;
     const { error } = await client.auth.signOut();
@@ -790,6 +826,9 @@
     onAuthStateChange,
     signUp,
     signIn,
+    resetPassword,
+    consumeRecoveryFromUrl,
+    updatePassword,
     signOut,
     getMyProfile,
     acceptPendingInvites,
