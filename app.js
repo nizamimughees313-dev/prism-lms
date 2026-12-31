@@ -67,6 +67,8 @@
 
   let state = loadState();
   const quizUi = {}; // quizId -> { questions, result, loading } attempt-in-progress UI state
+  const BULK_INVITE_MAX = 200;
+  const bulkInvite = { text: '', role: 'student', running: false, done: 0, total: 0, results: null, skipped: 0 };
   let playTimer = null;
   let cmdIndex = 0;
 
@@ -2299,7 +2301,8 @@
 
   /* Member management (owner/admin): live via SECURITY DEFINER RPCs,
      mock simulates on ms().data.members / invitations. */
-  function clearMemberManagement() {
+  function clearMemberManagement(keepBulk = false) {
+    if (!keepBulk && !bulkInvite.running) { bulkInvite.text = ''; bulkInvite.results = null; bulkInvite.skipped = 0; }
     live.orgMembers = null;
     live.orgInvitations = null;
     live.membersLoading = false;
@@ -2334,6 +2337,176 @@
 
   function memberStatusLabel(status) {
     return t({ active: 'statusActive', suspended: 'statusSuspended', pending: 'statusPending' }[status] || 'statusActive');
+  }
+
+  /* Bulk invite: paste comma / newline / CSV emails, preview
+     valid/invalid/duplicate, then invite sequentially via inviteMember. */
+  function parseBulkEmails(text, memberEmails, invitedEmails) {
+    const valid = [];
+    const invalid = [];
+    const duplicates = [];
+    const seen = new Set();
+    const members = new Set((memberEmails || []).map((e) => String(e || '').trim().toLowerCase()));
+    const invited = new Set((invitedEmails || []).map((e) => String(e || '').trim().toLowerCase()));
+    const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    String(text || '').split(/\r?\n/).forEach((line) => {
+      const cells = line.split(/[,;\t]+/);
+      cells.forEach((cell) => {
+        const parts = cell.trim().split(/\s+/).filter(Boolean);
+        const candidates = parts.filter((p) => p.includes('@'));
+        // CSV name cells / headers (no @, alongside other cells) are ignored;
+        // a lone non-email token counts as invalid so typos are visible.
+        const tokens = candidates.length ? candidates : (cells.length === 1 ? parts : []);
+        tokens.forEach((raw) => {
+          const email = raw.replace(/^["'<(\[]+|["'>)\].]+$/g, '').trim().toLowerCase();
+          if (!email) return;
+          if (!emailRe.test(email)) { invalid.push(email); return; }
+          if (seen.has(email)) { duplicates.push({ email, reason: 'bulkDuplicateInList' }); return; }
+          seen.add(email);
+          if (members.has(email)) { duplicates.push({ email, reason: 'bulkAlreadyMember' }); return; }
+          if (invited.has(email)) { duplicates.push({ email, reason: 'bulkAlreadyInvited' }); return; }
+          valid.push(email);
+        });
+      });
+    });
+    return { valid, invalid, duplicates };
+  }
+
+  function currentBulkExisting() {
+    if (isLiveAuthed() && activeOrg()) {
+      return {
+        memberEmails: (live.orgMembers || []).map((mb) => mb.email),
+        invitedEmails: (live.orgInvitations || []).map((i) => i.email),
+      };
+    }
+    return {
+      memberEmails: (ms().data.members || []).map((mb) => mb.email),
+      invitedEmails: (ms().data.invitations || []).map((i) => i.email),
+    };
+  }
+
+  function bulkPreviewHtml(parsed) {
+    const total = parsed.valid.length + parsed.invalid.length + parsed.duplicates.length;
+    if (!total) return `<span class="muted">${esc(t('bulkPreviewEmpty'))}</span>`;
+    const tooMany = parsed.valid.length > BULK_INVITE_MAX;
+    const bad = [
+      ...parsed.invalid.map((email) => `${email} (${t('bulkInvalidEmail')})`),
+      ...parsed.duplicates.map((d) => `${d.email} (${t(d.reason)})`),
+    ];
+    return `
+      <span class="tag tag-success">${esc(t('bulkValidCount').replace('{n}', parsed.valid.length))}</span>
+      ${parsed.invalid.length ? `<span class="tag tag-danger">${esc(t('bulkInvalidCount').replace('{n}', parsed.invalid.length))}</span>` : ''}
+      ${parsed.duplicates.length ? `<span class="tag tag-amber">${esc(t('bulkDuplicateCount').replace('{n}', parsed.duplicates.length))}</span>` : ''}
+      ${tooMany ? `<div class="small" style="color:var(--danger,#b91c1c);margin-top:6px">${esc(t('bulkTooMany').replace('{max}', BULK_INVITE_MAX))}</div>` : ''}
+      ${bad.length ? `<div class="small muted mono" style="margin-top:6px;word-break:break-all" dir="ltr">${esc(bad.slice(0, 20).join(' · '))}${bad.length > 20 ? ' …' : ''}</div>` : ''}`;
+  }
+
+  function bulkResultsHtml() {
+    if (bulkInvite.running) {
+      const pct = bulkInvite.total ? Math.round((bulkInvite.done / bulkInvite.total) * 100) : 0;
+      return `<div role="status" class="small" style="margin-top:10px">${esc(t('bulkInviting').replace('{done}', bulkInvite.done).replace('{total}', bulkInvite.total))}</div>
+        <div style="height:8px;border-radius:99px;background:var(--border,#e5e7eb);overflow:hidden;margin-top:6px"><div style="height:100%;width:${pct}%;background:var(--primary,#0f766e);transition:width .2s"></div></div>
+        ${bulkResultRowsHtml()}`;
+    }
+    if (!bulkInvite.results) return '';
+    const ok = bulkInvite.results.filter((r) => r.status !== 'failed').length;
+    const failed = bulkInvite.results.length - ok;
+    return `<div class="small" style="margin-top:10px" role="status"><strong>${esc(t('bulkDoneSummary')
+        .replace('{ok}', ok).replace('{failed}', failed).replace('{skipped}', bulkInvite.skipped))}</strong>
+        ${failed ? `<div class="muted" style="margin-top:2px">${esc(t('bulkFailedKept'))}</div>` : ''}</div>
+      ${bulkResultRowsHtml()}
+      <button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px" data-bulk-clear>${esc(t('bulkClearResults'))}</button>`;
+  }
+
+  function bulkResultRowsHtml() {
+    if (!bulkInvite.results || !bulkInvite.results.length) return '';
+    const label = { added: 'bulkStatusAdded', invited: 'bulkStatusInvited', already_member: 'bulkStatusAlready', failed: 'bulkStatusFailed' };
+    return `<div class="table-wrap" style="margin-top:8px;max-height:260px;overflow:auto"><table>
+      <tbody>${bulkInvite.results.map((r) => `<tr>
+        <td class="mono small"><bdi dir="ltr">${esc(r.email)}</bdi></td>
+        <td><span class="tag ${r.status === 'failed' ? 'tag-danger' : 'tag-success'}">${esc(t(label[r.status] || 'bulkStatusInvited'))}</span></td>
+        <td class="small muted">${esc(r.error || '')}</td>
+      </tr>`).join('')}</tbody></table></div>`;
+  }
+
+  function renderBulkInvite() {
+    const { memberEmails, invitedEmails } = currentBulkExisting();
+    const parsed = parseBulkEmails(bulkInvite.text, memberEmails, invitedEmails);
+    const disabled = bulkInvite.running || !parsed.valid.length || parsed.valid.length > BULK_INVITE_MAX;
+    const roleOpts = ['student', 'teacher', 'admin', 'parent'].map((r) =>
+      `<option value="${r}" ${bulkInvite.role === r ? 'selected' : ''}>${esc(memberRoleLabel(r))}</option>`).join('');
+    return `
+      <div class="card-pad" style="border-top:1px solid var(--border,#e5e7eb)">
+        <h3 style="margin:0 0 4px;font-size:14px">${esc(t('bulkInviteTitle'))}</h3>
+        <p class="small muted" style="margin:0 0 10px">${esc(t('bulkInviteDesc'))}</p>
+        <label class="field-label" for="bulk-invite-text">${esc(t('memberEmail'))}</label>
+        <textarea id="bulk-invite-text" class="textarea" rows="4" dir="ltr" ${bulkInvite.running ? 'disabled' : ''}
+          placeholder="${esc(t('bulkInvitePlaceholder'))}">${esc(bulkInvite.text)}</textarea>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:10px">
+          <div>
+            <label class="field-label" for="bulk-invite-role">${esc(t('roleField'))}</label>
+            <select id="bulk-invite-role" class="select" ${bulkInvite.running ? 'disabled' : ''}>${roleOpts}</select>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="bulk-invite-btn" data-bulk-invite ${disabled ? 'disabled' : ''}>${esc(t('bulkInviteBtn'))}</button>
+        </div>
+        <div id="bulk-invite-preview" class="small" style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${bulkPreviewHtml(parsed)}</div>
+        <div id="bulk-invite-results">${bulkResultsHtml()}</div>
+      </div>`;
+  }
+
+  function refreshBulkPreviewDom() {
+    const preview = document.getElementById('bulk-invite-preview');
+    const btn = document.getElementById('bulk-invite-btn');
+    if (!preview && !btn) return;
+    const { memberEmails, invitedEmails } = currentBulkExisting();
+    const parsed = parseBulkEmails(bulkInvite.text, memberEmails, invitedEmails);
+    if (preview) preview.innerHTML = bulkPreviewHtml(parsed);
+    if (btn) btn.disabled = bulkInvite.running || !parsed.valid.length || parsed.valid.length > BULK_INVITE_MAX;
+  }
+
+  async function runBulkInvite() {
+    if (bulkInvite.running || !can.manageMembers()) return;
+    const { memberEmails, invitedEmails } = currentBulkExisting();
+    const parsed = parseBulkEmails(bulkInvite.text, memberEmails, invitedEmails);
+    if (!parsed.valid.length || parsed.valid.length > BULK_INVITE_MAX) return;
+    const liveMode = isLiveAuthed() && activeOrg();
+    const orgId = liveMode ? activeOrg().id : null;
+    bulkInvite.running = true;
+    bulkInvite.done = 0;
+    bulkInvite.total = parsed.valid.length;
+    bulkInvite.results = [];
+    bulkInvite.skipped = parsed.invalid.length + parsed.duplicates.length;
+    renderMain();
+    for (const email of parsed.valid) {
+      try {
+        if (liveMode) {
+          const res = await DB.inviteMember({ orgId, email, role: bulkInvite.role, containerId: null });
+          bulkInvite.results.push({ email, status: (res && res.status) || 'invited' });
+        } else {
+          ms().data.invitations = ms().data.invitations || [];
+          ms().data.invitations.push({ id: `inv-bulk-${Date.now()}-${bulkInvite.done}`, email, role: bulkInvite.role, status: 'pending' });
+          bulkInvite.results.push({ email, status: 'invited' });
+        }
+      } catch (err) {
+        bulkInvite.results.push({ email, status: 'failed', error: (err && err.message) || 'Error' });
+      }
+      bulkInvite.done += 1;
+      const box = document.getElementById('bulk-invite-results');
+      if (box) box.innerHTML = bulkResultsHtml();
+    }
+    const failed = bulkInvite.results.filter((r) => r.status === 'failed');
+    bulkInvite.running = false;
+    bulkInvite.text = failed.map((r) => r.email).join('\n');
+    const ok = bulkInvite.results.length - failed.length;
+    if (liveMode) {
+      clearMemberManagement(true);
+      await refreshLiveData().catch(() => {});
+      ensureMemberManagement(true);
+    } else {
+      saveState();
+    }
+    renderMain();
+    showToast(t('bulkDoneSummary').replace('{ok}', ok).replace('{failed}', failed.length).replace('{skipped}', bulkInvite.skipped));
   }
 
   function renderMembersSection() {
@@ -2407,6 +2580,7 @@
             </tr>`).join('')}</tbody>
           </table></div>` : `<div class="small muted">${esc(t('noPendingInvitations'))}</div>`}
         </div>`}
+        ${renderBulkInvite()}
       </div>
     `;
   }
@@ -3680,6 +3854,12 @@
       return;
     }
 
+    const bulkBtn = e.target.closest('[data-bulk-invite]');
+    if (bulkBtn && !bulkBtn.disabled) { runBulkInvite(); return; }
+
+    const bulkClearBtn = e.target.closest('[data-bulk-clear]');
+    if (bulkClearBtn) { bulkInvite.results = null; bulkInvite.skipped = 0; renderMain(); return; }
+
     const toastBtn = e.target.closest('[data-toast]');
     if (toastBtn) showToast(toastBtn.dataset.toast);
   });
@@ -3727,6 +3907,8 @@
       live.attendanceDate = e.target.value
         || DB.dateInTimezone((activeOrg() && activeOrg().timezone) || DB.detectTimezone());
       renderMain();
+    } else if (e.target.id === 'bulk-invite-role') {
+      bulkInvite.role = e.target.value;
     } else if (e.target.id === 'new-cert-member') {
       const opt = e.target.options[e.target.selectedIndex];
       const holder = document.getElementById('new-cert-holder');
@@ -3739,6 +3921,10 @@
       state.playerProgress = Number(e.target.value);
       const lbl = document.getElementById('player-pct-label');
       if (lbl) lbl.textContent = `${state.playerProgress}%`;
+    }
+    if (e.target.id === 'bulk-invite-text') {
+      bulkInvite.text = e.target.value;
+      refreshBulkPreviewDom();
     }
   });
 
