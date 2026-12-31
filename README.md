@@ -42,7 +42,7 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
 - **Still mock/preview:** AI Tutor (canned local replies), fallback video scrubber (when no YouTube/Vimeo embed URL is set — no video upload/hosting), real payment gateways (global MoR or regional JazzCash/EasyPaisa/Raast), WhatsApp alerts, and subdomains.
 
 ### PWA / Offline (honest scope)
-Prism is installable as a PWA ([`manifest.webmanifest`](./manifest.webmanifest), `display: standalone`, 192/512 PNG icons in [`icons/`](./icons/)) and registers [`sw.js`](./sw.js) from both `index.html` and `landing.html`. The service worker caches **only the same-origin app shell** (HTML, CSS, JS, vendor bundles, config, manifest, icons): cache-first for static assets, network-first for page navigations with the cached shell as the offline fallback, versioned cache (`prism-shell-v1`) with old-cache cleanup on activate. **Supabase API/Auth requests are never cached** (nor any cross-origin or authorized request) — so the app *opens* offline and signed-out mock/demo mode works, but **live data, sign-in, and every signed-in read/write still need an internet connection**. There is no offline data sync or background queue yet.
+Prism is installable as a PWA ([`manifest.webmanifest`](./manifest.webmanifest), `display: standalone`, scalable SVG icon [`icons/icon.svg`](./icons/icon.svg) (any + maskable)) and registers [`sw.js`](./sw.js) from both `index.html` and `landing.html`. The service worker caches **only the same-origin app shell** (HTML, CSS, JS, vendor bundles, config, manifest, icons): cache-first for static assets, network-first for page navigations with the cached shell as the offline fallback, versioned cache (`prism-shell-v1`) with old-cache cleanup on activate. **Supabase API/Auth requests are never cached** (nor any cross-origin or authorized request) — so the app *opens* offline and signed-out mock/demo mode works, but **live data, sign-in, and every signed-in read/write still need an internet connection**. There is no offline data sync or background queue yet.
 
 ## Core Architecture
 - **Single Data Layer ([`db.js`](./db.js)):** Unified Supabase + offline Mock Mode wrapper; blocks any `service_role` JWT in frontend config.
@@ -73,7 +73,7 @@ prism-lms/
 │   └── verify_rls.mjs            # 29-assertion Supabase RLS test runner (native fetch)
 ├── manifest.webmanifest          # PWA manifest (standalone, theme #0f766e)
 ├── sw.js                         # Service worker: app-shell cache only, never Supabase API/Auth
-├── icons/                        # PWA icons icon-192.png + icon-512.png (any + maskable)
+├── icons/                        # PWA icon icon.svg (any + maskable)
 ├── prism_lms_preview.html        # Single-file offline preview bundle
 ├── docs/
 │   └── lms_blueprint.md          # Competitor analysis & roadmap
