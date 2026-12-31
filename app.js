@@ -79,6 +79,9 @@
       containers: [], modules: [], lessons: [], progress: [], enrollments: [],
       assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [],
     },
+    lessonNotes: {}, // lessonId -> own private notes (live only)
+    lessonNotesLoading: {}, // lessonId -> true while fetching
+    lessonNotesError: {}, // lessonId -> true if fetch failed (e.g. migration not applied)
     attendanceContainerId: null,
     attendanceDate: DB.dateInTimezone(DB.detectTimezone()),
     attendanceDateTouched: false,
@@ -543,10 +546,6 @@
     return { svg: `<span class="mono small">${esc(certId)}</span>`, url: verifyUrl };
   }
 
-  function mockBannerIfLive() {
-    return isLiveAuthed() ? `<div class="mock-banner">${esc(t('mockSectionBanner'))}</div>` : '';
-  }
-
   function renderRestricted() {
     return `<div class="card restricted-card">
       <div class="tag tag-danger" style="margin-bottom:10px">${esc(t('restrictedTitle'))}</div>
@@ -931,6 +930,28 @@
     `).join('');
   }
 
+  /* Private lesson notes: fetched per lesson on demand (live), cached in
+     live.lessonNotes. Mock mode uses ms().data.notes as before. */
+  function ensureLessonNotes(lessonId) {
+    if (!isLiveAuthed() || !activeOrg() || !lessonId) return;
+    if (live.lessonNotes[lessonId] || live.lessonNotesLoading[lessonId]) return;
+    live.lessonNotesLoading[lessonId] = true;
+    DB.listLessonNotes(lessonId)
+      .then((rows) => {
+        // Merge: keep any just-created note a racing fetch might miss.
+        const existing = live.lessonNotes[lessonId] || [];
+        const merged = (rows || []).slice();
+        existing.forEach((n) => { if (!merged.find((x) => x.id === n.id)) merged.unshift(n); });
+        live.lessonNotes[lessonId] = merged;
+        delete live.lessonNotesError[lessonId];
+      })
+      .catch(() => { live.lessonNotesError[lessonId] = true; })
+      .finally(() => {
+        delete live.lessonNotesLoading[lessonId];
+        if (state.view === 'player') renderMain();
+      });
+  }
+
   function renderPlayer() {
     const tr = terms();
     const m = ms();
@@ -958,7 +979,15 @@
       </div>`;
     }
 
-    const notes = m.data.notes[lesson.id] || [];
+    const liveNotesMode = isLiveAuthed() && Boolean(activeOrg());
+    if (liveNotesMode) ensureLessonNotes(lesson.id);
+    const notes = liveNotesMode
+      ? (live.lessonNotes[lesson.id] || []).map((n) => ({
+          id: n.id,
+          time: DB.formatTimestampSeconds(n.timestamp_seconds),
+          text: n.body,
+        }))
+      : (m.data.notes[lesson.id] || []);
     const qaList = m.data.qa[lesson.id] || [];
     const aiMsgs = m.aiMessages[lesson.id] || [
       { role: 'ai', text: `Preview tutor ready for "${lesson.title}".` },
@@ -967,19 +996,26 @@
 
     const tabContent = () => {
       if (state.playerTab === 'notes') {
+        const notesLoading = liveNotesMode && live.lessonNotesLoading[lesson.id] && !live.lessonNotes[lesson.id];
+        const notesError = liveNotesMode && live.lessonNotesError[lesson.id];
         return `<div class="stack">
-          ${mockBannerIfLive()}
+          <div class="small muted">${esc(t('privateNotesNotice'))}</div>
           <form id="note-form" class="stack">
-            <textarea id="note-input" class="textarea" placeholder="${esc(t('saveNote'))} — ${esc(lesson.title)}…"></textarea>
-            <div class="row-between">
-              <span class="small muted mono">${Math.floor((state.playerProgress / 100) * 14)}:${String(Math.floor(((state.playerProgress / 100) * 840) % 60)).padStart(2, '0')}</span>
+            <textarea id="note-input" class="textarea" maxlength="4000" placeholder="${esc(t('saveNote'))} — ${esc(lesson.title)}…"></textarea>
+            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+              <input id="note-timestamp" class="input mono" style="width:170px" inputmode="numeric" placeholder="${esc(t('noteTimestampField'))}" aria-label="${esc(t('noteTimestampField'))}" />
               <button type="submit" class="btn btn-primary btn-sm">${esc(t('saveNote'))}</button>
             </div>
           </form>
           <div class="stack" style="gap:8px">
-            ${notes.length ? notes.map((n) => `<div style="padding:10px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border)">
-              <span class="tag tag-teal mono" style="margin-bottom:4px">${esc(n.time)}</span>
-              <div style="font-size:13px">${esc(n.text)}</div>
+            ${notesError ? `<div class="preview-notice">${esc(t('notesLoadError'))}</div>` : ''}
+            ${notesLoading ? `<div class="small muted">${esc(t('loadingNotes'))}</div>`
+              : notes.length ? notes.map((n) => `<div style="padding:10px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border)">
+              <div class="row-between" style="flex-wrap:wrap;gap:6px">
+                ${n.time ? `<span class="tag tag-teal mono"><bdi dir="ltr">${esc(n.time)}</bdi></span>` : '<span></span>'}
+                <button type="button" class="btn btn-danger btn-sm" data-delete-note="${esc(n.id)}">${esc(t('deleteNote'))}</button>
+              </div>
+              <div style="font-size:13px;margin-top:4px;white-space:pre-wrap">${esc(n.text)}</div>
             </div>`).join('') : `<div class="small muted">${esc(t('noNotes'))}</div>`}
           </div>
         </div>`;
@@ -1005,7 +1041,7 @@
       }
       if (state.playerTab === 'qa') {
         return `<div class="stack">
-          ${mockBannerIfLive()}
+          <div class="preview-notice">${esc(t('qaPreviewNotice'))}</div>
           <form id="qa-form" class="stack">
             <input id="qa-input" class="input" placeholder="${esc(t('postQuestion'))}…" />
             <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-end">${esc(t('postQuestion'))}</button>
@@ -1893,6 +1929,7 @@
         live.orgs = [];
         live.activeOrgId = null;
         live.members = [];
+        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {};
         return;
       }
       const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
@@ -2028,6 +2065,7 @@
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
+      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {};
       live.attendanceDateTouched = false;
       live.attendanceContainerId = null;
       closeSidebar();
@@ -2042,6 +2080,7 @@
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
+    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {};
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
@@ -2258,6 +2297,28 @@
           if (!item || !(can.manageSettings() || item.author === myName)) return;
           ms().data.announcements = list.filter((a) => a.id !== annId);
           showToast(t('announcementDeleted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const delNoteBtn = e.target.closest('[data-delete-note]');
+    if (delNoteBtn) {
+      const noteId = delNoteBtn.dataset.deleteNote;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteLessonNote(noteId);
+          live.lessonNotes[lesson.id] = (live.lessonNotes[lesson.id] || []).filter((n) => n.id !== noteId);
+          showToast(t('noteDeleted'));
+          renderMain();
+        } else {
+          ms().data.notes[lesson.id] = (ms().data.notes[lesson.id] || []).filter((n) => n.id !== noteId);
+          showToast(t('noteDeleted'));
           renderMain(); saveState();
         }
       } catch (err) {
@@ -2704,13 +2765,40 @@
     if (e.target.id === 'note-form') {
       const txt = document.getElementById('note-input').value.trim();
       if (!txt) return;
+      if (txt.length > 4000) { showToast(t('noteTooLong')); return; }
       const lesson = getActiveLesson(getActiveCourse());
       if (!lesson) return;
-      const mins = Math.floor((state.playerProgress / 100) * 14);
-      const secs = String(Math.floor(((state.playerProgress / 100) * 840) % 60)).padStart(2, '0');
+      const tsRaw = document.getElementById('note-timestamp').value;
+      const tsSeconds = DB.parseTimestampToSeconds(tsRaw);
+      if (Number.isNaN(tsSeconds)) { showToast(t('invalidNoteTimestamp')); return; }
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          const created = await DB.createLessonNote({
+            orgId: activeOrg().id, lessonId: lesson.id, body: txt, timestampSeconds: tsSeconds,
+          });
+          live.lessonNotes[lesson.id] = live.lessonNotes[lesson.id] || [];
+          if (!live.lessonNotes[lesson.id].find((n) => n.id === created.id)) {
+            live.lessonNotes[lesson.id].unshift(created);
+          }
+          delete live.lessonNotesError[lesson.id];
+          e.target.reset();
+          showToast(t('noteSaved'));
+          renderMain();
+        } catch (err) {
+          showToast(err.message === 'INVALID_NOTE_BODY' ? t('noteTooLong')
+            : err.message === 'INVALID_NOTE_TIMESTAMP' ? t('invalidNoteTimestamp')
+            : err.message);
+        }
+        return;
+      }
       m.data.notes[lesson.id] = m.data.notes[lesson.id] || [];
-      m.data.notes[lesson.id].unshift({ id: `n-${Date.now()}`, time: `${String(mins).padStart(2, '0')}:${secs}`, text: txt });
-      showToast('Note saved'); renderMain(); saveState(); return;
+      m.data.notes[lesson.id].unshift({
+        id: `n-${Date.now()}`,
+        time: DB.formatTimestampSeconds(tsSeconds),
+        text: txt,
+      });
+      e.target.reset();
+      showToast(t('noteSaved')); renderMain(); saveState(); return;
     }
 
     if (e.target.id === 'ai-form') {

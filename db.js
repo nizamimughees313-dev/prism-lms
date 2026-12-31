@@ -216,6 +216,32 @@
     return 600;
   }
 
+  /* Optional note timestamp: '' -> null, 'mm:ss' or 'h:mm:ss' -> seconds,
+     anything else -> NaN (caller rejects). Seconds part must be 0-59. */
+  function parseTimestampToSeconds(text) {
+    const raw = String(text ?? '').trim();
+    if (!raw) return null;
+    const parts = raw.split(':');
+    if (parts.length < 2 || parts.length > 3) return NaN;
+    if (!parts.every((p) => /^\d+$/.test(p))) return NaN;
+    const nums = parts.map(Number);
+    const secs = nums[nums.length - 1];
+    const mins = nums[nums.length - 2];
+    if (secs > 59 || (nums.length === 3 && mins > 59)) return NaN;
+    return nums.length === 3 ? nums[0] * 3600 + mins * 60 + secs : mins * 60 + secs;
+  }
+
+  function formatTimestampSeconds(seconds) {
+    if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds))) return '';
+    const s = Math.max(0, Math.round(Number(seconds)));
+    const h = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    const mm = String(mins).padStart(2, '0');
+    const ss = String(rem).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
   /* ---------------- Runtime Connection Management ---------------- */
 
   function isSupabaseMode() {
@@ -823,6 +849,60 @@
     if (error) throw error;
   }
 
+  /* ---------------- Lesson Notes (PRIVATE: own rows only, RLS-enforced) ---------------- */
+
+  async function listLessonNotes(lessonId) {
+    if (!client) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('lesson_notes')
+      .select('*')
+      .eq('lesson_id', lessonId)
+      .eq('user_id', session.user.id)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function createLessonNote({ orgId, lessonId, body, timestampSeconds = null } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const cleanBody = String(body || '').trim();
+    if (!cleanBody || cleanBody.length > 4000) throw new Error('INVALID_NOTE_BODY');
+    let ts = null;
+    if (timestampSeconds !== null && timestampSeconds !== undefined && timestampSeconds !== '') {
+      ts = Number(timestampSeconds);
+      if (!Number.isInteger(ts) || ts < 0) throw new Error('INVALID_NOTE_TIMESTAMP');
+    }
+    const { data, error } = await client
+      .from('lesson_notes')
+      .insert({
+        organization_id: orgId,
+        lesson_id: lessonId,
+        user_id: session.user.id,
+        body: cleanBody,
+        timestamp_seconds: ts,
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteLessonNote(noteId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { error } = await client
+      .from('lesson_notes')
+      .delete()
+      .eq('id', noteId)
+      .eq('user_id', session.user.id);
+    if (error) throw error;
+  }
+
   /* ---------------- Phase 2B: Certificates & Public Verification ---------------- */
 
   function buildVerifyUrl(verifyId) {
@@ -894,6 +974,8 @@
     normalizeVideoEmbedUrl,
     formatDuration,
     parseDurationToSeconds,
+    parseTimestampToSeconds,
+    formatTimestampSeconds,
     getSession,
     onAuthStateChange,
     signUp,
@@ -926,6 +1008,9 @@
     listAnnouncements,
     createAnnouncement,
     deleteAnnouncement,
+    listLessonNotes,
+    createLessonNote,
+    deleteLessonNote,
     buildVerifyUrl,
     issueCertificate,
     verifyCertificate,

@@ -4230,6 +4230,32 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     return 600;
   }
 
+  /* Optional note timestamp: '' -> null, 'mm:ss' or 'h:mm:ss' -> seconds,
+     anything else -> NaN (caller rejects). Seconds part must be 0-59. */
+  function parseTimestampToSeconds(text) {
+    const raw = String(text ?? '').trim();
+    if (!raw) return null;
+    const parts = raw.split(':');
+    if (parts.length < 2 || parts.length > 3) return NaN;
+    if (!parts.every((p) => /^\d+$/.test(p))) return NaN;
+    const nums = parts.map(Number);
+    const secs = nums[nums.length - 1];
+    const mins = nums[nums.length - 2];
+    if (secs > 59 || (nums.length === 3 && mins > 59)) return NaN;
+    return nums.length === 3 ? nums[0] * 3600 + mins * 60 + secs : mins * 60 + secs;
+  }
+
+  function formatTimestampSeconds(seconds) {
+    if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds))) return '';
+    const s = Math.max(0, Math.round(Number(seconds)));
+    const h = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    const mm = String(mins).padStart(2, '0');
+    const ss = String(rem).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
   /* ---------------- Runtime Connection Management ---------------- */
 
   function isSupabaseMode() {
@@ -4837,6 +4863,60 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     if (error) throw error;
   }
 
+  /* ---------------- Lesson Notes (PRIVATE: own rows only, RLS-enforced) ---------------- */
+
+  async function listLessonNotes(lessonId) {
+    if (!client) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('lesson_notes')
+      .select('*')
+      .eq('lesson_id', lessonId)
+      .eq('user_id', session.user.id)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function createLessonNote({ orgId, lessonId, body, timestampSeconds = null } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const cleanBody = String(body || '').trim();
+    if (!cleanBody || cleanBody.length > 4000) throw new Error('INVALID_NOTE_BODY');
+    let ts = null;
+    if (timestampSeconds !== null && timestampSeconds !== undefined && timestampSeconds !== '') {
+      ts = Number(timestampSeconds);
+      if (!Number.isInteger(ts) || ts < 0) throw new Error('INVALID_NOTE_TIMESTAMP');
+    }
+    const { data, error } = await client
+      .from('lesson_notes')
+      .insert({
+        organization_id: orgId,
+        lesson_id: lessonId,
+        user_id: session.user.id,
+        body: cleanBody,
+        timestamp_seconds: ts,
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteLessonNote(noteId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { error } = await client
+      .from('lesson_notes')
+      .delete()
+      .eq('id', noteId)
+      .eq('user_id', session.user.id);
+    if (error) throw error;
+  }
+
   /* ---------------- Phase 2B: Certificates & Public Verification ---------------- */
 
   function buildVerifyUrl(verifyId) {
@@ -4908,6 +4988,8 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     normalizeVideoEmbedUrl,
     formatDuration,
     parseDurationToSeconds,
+    parseTimestampToSeconds,
+    formatTimestampSeconds,
     getSession,
     onAuthStateChange,
     signUp,
@@ -4940,6 +5022,9 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     listAnnouncements,
     createAnnouncement,
     deleteAnnouncement,
+    listLessonNotes,
+    createLessonNote,
+    deleteLessonNote,
     buildVerifyUrl,
     issueCertificate,
     verifyCertificate,
@@ -5476,7 +5561,6 @@ window.PRISM_I18N = {
     priceField: 'Price (e.g. 4900)',
     priceMinorField: 'Price (e.g. 4900)',
     noOrgsYet: 'No organization yet. Create your first organization or wait for an invite.',
-    mockSectionBanner: 'Preview / Mock data: notes and Q&A are not wired to Postgres yet and are stored only in this browser.',
     liveSliceBadge: 'Live Postgres',
     studentProgressTitle: 'Student Progress (Live)',
     noProgressYet: 'No lesson completions recorded yet.',
@@ -5538,7 +5622,7 @@ window.PRISM_I18N = {
     issuedAtLabel: 'Issued At',
     verifyIdLabel: 'Verify ID',
     validityLabel: 'Validity',
-    phase2bPartialBanner: 'Live Postgres data: Assignments, Submissions, Attendance, Fees, Community Posts, Announcements & Certificates.',
+    phase2bPartialBanner: 'Live Postgres data: Assignments, Submissions, Attendance, Fees, Community Posts, Announcements, Certificates & private Lesson Notes.',
     submitted: 'Submitted',
     previewTag: 'Preview',
     loadingWorkspace: 'Loading your workspace…',
@@ -5556,6 +5640,16 @@ window.PRISM_I18N = {
     announcementPublished: 'Announcement published',
     announcementDeleted: 'Announcement deleted',
     deleteAnnouncement: 'Delete',
+    privateNotesNotice: 'Private notes — only you can see these.',
+    noteTimestampField: 'Timestamp (mm:ss, optional)',
+    noteSaved: 'Note saved',
+    noteDeleted: 'Note deleted',
+    deleteNote: 'Delete',
+    invalidNoteTimestamp: 'Use mm:ss for the timestamp (e.g. 04:12).',
+    noteTooLong: 'Note is too long (max 4000 characters).',
+    loadingNotes: 'Loading your notes…',
+    notesLoadError: 'Could not load your notes. Check that supabase/lesson_notes.sql has been applied.',
+    qaPreviewNotice: 'Preview: Q&A is not wired to Postgres yet and is stored only in this browser.',
   },
   ur: {
     overview: 'جائزہ',
@@ -5783,7 +5877,6 @@ window.PRISM_I18N = {
     priceField: 'قیمت (مثلاً 4900)',
     priceMinorField: 'قیمت (مثلاً 4900)',
     noOrgsYet: 'ابھی کوئی تنظیم نہیں۔ نئی تنظیم بنائیں یا دعوت کا انتظار کریں۔',
-    mockSectionBanner: 'پیش نظارہ / ڈیمو ڈیٹا: نوٹس اور سوال و جواب ابھی Postgres سے منسلک نہیں ہیں اور صرف اسی براؤزر میں محفوظ ہوتے ہیں۔',
     liveSliceBadge: 'لائیو Postgres',
     studentProgressTitle: 'طلبہ کی پیشرفت (لائیو)',
     noProgressYet: 'ابھی کوئی سبق مکمل نہیں ہوا۔',
@@ -5845,7 +5938,7 @@ window.PRISM_I18N = {
     issuedAtLabel: 'جاری کرنے کی تاریخ',
     verifyIdLabel: 'تصدیقی آئی ڈی',
     validityLabel: 'حیثیت',
-    phase2bPartialBanner: 'لائیو Postgres ڈیٹا: اسائنمنٹس، حاضری، فیس، کمیونٹی پوسٹس، اعلانات اور سرٹیفکیٹس۔',
+    phase2bPartialBanner: 'لائیو Postgres ڈیٹا: اسائنمنٹس، حاضری، فیس، کمیونٹی پوسٹس، اعلانات، سرٹیفکیٹس اور نجی سبق نوٹس۔',
     submitted: 'جمع شدہ',
     previewTag: 'پیش نظارہ',
     loadingWorkspace: 'آپ کا ورک اسپیس لوڈ ہو رہا ہے…',
@@ -5863,6 +5956,16 @@ window.PRISM_I18N = {
     announcementPublished: 'اعلان شائع ہو گیا',
     announcementDeleted: 'اعلان حذف کر دیا گیا',
     deleteAnnouncement: 'حذف کریں',
+    privateNotesNotice: 'نجی نوٹس — یہ صرف آپ کو نظر آتے ہیں۔',
+    noteTimestampField: 'وقت (mm:ss، اختیاری)',
+    noteSaved: 'نوٹ محفوظ ہو گیا',
+    noteDeleted: 'نوٹ حذف کر دیا گیا',
+    deleteNote: 'حذف کریں',
+    invalidNoteTimestamp: 'وقت mm:ss کی صورت میں لکھیں (مثلاً 04:12)۔',
+    noteTooLong: 'نوٹ بہت لمبا ہے (زیادہ سے زیادہ 4000 حروف)۔',
+    loadingNotes: 'آپ کے نوٹس لوڈ ہو رہے ہیں…',
+    notesLoadError: 'نوٹس لوڈ نہیں ہو سکے۔ یقینی بنائیں کہ supabase/lesson_notes.sql لاگو ہو چکا ہے۔',
+    qaPreviewNotice: 'پیش نظارہ: سوال و جواب ابھی Postgres سے منسلک نہیں ہے اور صرف اسی براؤزر میں محفوظ ہوتا ہے۔',
   },
 };
 
@@ -6334,6 +6437,9 @@ window.PRISM_MODE_DATA = {
       containers: [], modules: [], lessons: [], progress: [], enrollments: [],
       assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [],
     },
+    lessonNotes: {}, // lessonId -> own private notes (live only)
+    lessonNotesLoading: {}, // lessonId -> true while fetching
+    lessonNotesError: {}, // lessonId -> true if fetch failed (e.g. migration not applied)
     attendanceContainerId: null,
     attendanceDate: DB.dateInTimezone(DB.detectTimezone()),
     attendanceDateTouched: false,
@@ -6798,10 +6904,6 @@ window.PRISM_MODE_DATA = {
     return { svg: `<span class="mono small">${esc(certId)}</span>`, url: verifyUrl };
   }
 
-  function mockBannerIfLive() {
-    return isLiveAuthed() ? `<div class="mock-banner">${esc(t('mockSectionBanner'))}</div>` : '';
-  }
-
   function renderRestricted() {
     return `<div class="card restricted-card">
       <div class="tag tag-danger" style="margin-bottom:10px">${esc(t('restrictedTitle'))}</div>
@@ -7186,6 +7288,28 @@ window.PRISM_MODE_DATA = {
     `).join('');
   }
 
+  /* Private lesson notes: fetched per lesson on demand (live), cached in
+     live.lessonNotes. Mock mode uses ms().data.notes as before. */
+  function ensureLessonNotes(lessonId) {
+    if (!isLiveAuthed() || !activeOrg() || !lessonId) return;
+    if (live.lessonNotes[lessonId] || live.lessonNotesLoading[lessonId]) return;
+    live.lessonNotesLoading[lessonId] = true;
+    DB.listLessonNotes(lessonId)
+      .then((rows) => {
+        // Merge: keep any just-created note a racing fetch might miss.
+        const existing = live.lessonNotes[lessonId] || [];
+        const merged = (rows || []).slice();
+        existing.forEach((n) => { if (!merged.find((x) => x.id === n.id)) merged.unshift(n); });
+        live.lessonNotes[lessonId] = merged;
+        delete live.lessonNotesError[lessonId];
+      })
+      .catch(() => { live.lessonNotesError[lessonId] = true; })
+      .finally(() => {
+        delete live.lessonNotesLoading[lessonId];
+        if (state.view === 'player') renderMain();
+      });
+  }
+
   function renderPlayer() {
     const tr = terms();
     const m = ms();
@@ -7213,7 +7337,15 @@ window.PRISM_MODE_DATA = {
       </div>`;
     }
 
-    const notes = m.data.notes[lesson.id] || [];
+    const liveNotesMode = isLiveAuthed() && Boolean(activeOrg());
+    if (liveNotesMode) ensureLessonNotes(lesson.id);
+    const notes = liveNotesMode
+      ? (live.lessonNotes[lesson.id] || []).map((n) => ({
+          id: n.id,
+          time: DB.formatTimestampSeconds(n.timestamp_seconds),
+          text: n.body,
+        }))
+      : (m.data.notes[lesson.id] || []);
     const qaList = m.data.qa[lesson.id] || [];
     const aiMsgs = m.aiMessages[lesson.id] || [
       { role: 'ai', text: `Preview tutor ready for "${lesson.title}".` },
@@ -7222,19 +7354,26 @@ window.PRISM_MODE_DATA = {
 
     const tabContent = () => {
       if (state.playerTab === 'notes') {
+        const notesLoading = liveNotesMode && live.lessonNotesLoading[lesson.id] && !live.lessonNotes[lesson.id];
+        const notesError = liveNotesMode && live.lessonNotesError[lesson.id];
         return `<div class="stack">
-          ${mockBannerIfLive()}
+          <div class="small muted">${esc(t('privateNotesNotice'))}</div>
           <form id="note-form" class="stack">
-            <textarea id="note-input" class="textarea" placeholder="${esc(t('saveNote'))} — ${esc(lesson.title)}…"></textarea>
-            <div class="row-between">
-              <span class="small muted mono">${Math.floor((state.playerProgress / 100) * 14)}:${String(Math.floor(((state.playerProgress / 100) * 840) % 60)).padStart(2, '0')}</span>
+            <textarea id="note-input" class="textarea" maxlength="4000" placeholder="${esc(t('saveNote'))} — ${esc(lesson.title)}…"></textarea>
+            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+              <input id="note-timestamp" class="input mono" style="width:170px" inputmode="numeric" placeholder="${esc(t('noteTimestampField'))}" aria-label="${esc(t('noteTimestampField'))}" />
               <button type="submit" class="btn btn-primary btn-sm">${esc(t('saveNote'))}</button>
             </div>
           </form>
           <div class="stack" style="gap:8px">
-            ${notes.length ? notes.map((n) => `<div style="padding:10px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border)">
-              <span class="tag tag-teal mono" style="margin-bottom:4px">${esc(n.time)}</span>
-              <div style="font-size:13px">${esc(n.text)}</div>
+            ${notesError ? `<div class="preview-notice">${esc(t('notesLoadError'))}</div>` : ''}
+            ${notesLoading ? `<div class="small muted">${esc(t('loadingNotes'))}</div>`
+              : notes.length ? notes.map((n) => `<div style="padding:10px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border)">
+              <div class="row-between" style="flex-wrap:wrap;gap:6px">
+                ${n.time ? `<span class="tag tag-teal mono"><bdi dir="ltr">${esc(n.time)}</bdi></span>` : '<span></span>'}
+                <button type="button" class="btn btn-danger btn-sm" data-delete-note="${esc(n.id)}">${esc(t('deleteNote'))}</button>
+              </div>
+              <div style="font-size:13px;margin-top:4px;white-space:pre-wrap">${esc(n.text)}</div>
             </div>`).join('') : `<div class="small muted">${esc(t('noNotes'))}</div>`}
           </div>
         </div>`;
@@ -7260,7 +7399,7 @@ window.PRISM_MODE_DATA = {
       }
       if (state.playerTab === 'qa') {
         return `<div class="stack">
-          ${mockBannerIfLive()}
+          <div class="preview-notice">${esc(t('qaPreviewNotice'))}</div>
           <form id="qa-form" class="stack">
             <input id="qa-input" class="input" placeholder="${esc(t('postQuestion'))}…" />
             <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-end">${esc(t('postQuestion'))}</button>
@@ -8148,6 +8287,7 @@ window.PRISM_MODE_DATA = {
         live.orgs = [];
         live.activeOrgId = null;
         live.members = [];
+        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {};
         return;
       }
       const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
@@ -8283,6 +8423,7 @@ window.PRISM_MODE_DATA = {
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
+      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {};
       live.attendanceDateTouched = false;
       live.attendanceContainerId = null;
       closeSidebar();
@@ -8297,6 +8438,7 @@ window.PRISM_MODE_DATA = {
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
+    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {};
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
@@ -8513,6 +8655,28 @@ window.PRISM_MODE_DATA = {
           if (!item || !(can.manageSettings() || item.author === myName)) return;
           ms().data.announcements = list.filter((a) => a.id !== annId);
           showToast(t('announcementDeleted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const delNoteBtn = e.target.closest('[data-delete-note]');
+    if (delNoteBtn) {
+      const noteId = delNoteBtn.dataset.deleteNote;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteLessonNote(noteId);
+          live.lessonNotes[lesson.id] = (live.lessonNotes[lesson.id] || []).filter((n) => n.id !== noteId);
+          showToast(t('noteDeleted'));
+          renderMain();
+        } else {
+          ms().data.notes[lesson.id] = (ms().data.notes[lesson.id] || []).filter((n) => n.id !== noteId);
+          showToast(t('noteDeleted'));
           renderMain(); saveState();
         }
       } catch (err) {
@@ -8959,13 +9123,40 @@ window.PRISM_MODE_DATA = {
     if (e.target.id === 'note-form') {
       const txt = document.getElementById('note-input').value.trim();
       if (!txt) return;
+      if (txt.length > 4000) { showToast(t('noteTooLong')); return; }
       const lesson = getActiveLesson(getActiveCourse());
       if (!lesson) return;
-      const mins = Math.floor((state.playerProgress / 100) * 14);
-      const secs = String(Math.floor(((state.playerProgress / 100) * 840) % 60)).padStart(2, '0');
+      const tsRaw = document.getElementById('note-timestamp').value;
+      const tsSeconds = DB.parseTimestampToSeconds(tsRaw);
+      if (Number.isNaN(tsSeconds)) { showToast(t('invalidNoteTimestamp')); return; }
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          const created = await DB.createLessonNote({
+            orgId: activeOrg().id, lessonId: lesson.id, body: txt, timestampSeconds: tsSeconds,
+          });
+          live.lessonNotes[lesson.id] = live.lessonNotes[lesson.id] || [];
+          if (!live.lessonNotes[lesson.id].find((n) => n.id === created.id)) {
+            live.lessonNotes[lesson.id].unshift(created);
+          }
+          delete live.lessonNotesError[lesson.id];
+          e.target.reset();
+          showToast(t('noteSaved'));
+          renderMain();
+        } catch (err) {
+          showToast(err.message === 'INVALID_NOTE_BODY' ? t('noteTooLong')
+            : err.message === 'INVALID_NOTE_TIMESTAMP' ? t('invalidNoteTimestamp')
+            : err.message);
+        }
+        return;
+      }
       m.data.notes[lesson.id] = m.data.notes[lesson.id] || [];
-      m.data.notes[lesson.id].unshift({ id: `n-${Date.now()}`, time: `${String(mins).padStart(2, '0')}:${secs}`, text: txt });
-      showToast('Note saved'); renderMain(); saveState(); return;
+      m.data.notes[lesson.id].unshift({
+        id: `n-${Date.now()}`,
+        time: DB.formatTimestampSeconds(tsSeconds),
+        text: txt,
+      });
+      e.target.reset();
+      showToast(t('noteSaved')); renderMain(); saveState(); return;
     }
 
     if (e.target.id === 'ai-form') {

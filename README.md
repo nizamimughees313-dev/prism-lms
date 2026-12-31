@@ -18,6 +18,7 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
 5. **Community Feed (`community_posts`):** Create, list (tag filter), and delete own posts (admin deletes any). Likes, replies, and XP leaderboard remain explicitly labeled as **Preview** (no backend columns in Phase 2B).
 6. **Certificates + Public `?verify=ID` View (`certificates` + `verify_certificate` RPC):** Issue certificates (`#cert-modal`), render real ISO QR SVGs pointing to `?verify=<ID>`, and verify publicly even while signed out via `verify_certificate(p_verify_id)` returning **only 5 fields**: `verify_id`, `holder_name`, `course_title`, `issued_at`, `is_valid`.
 7. **Announcements (`announcements`):** Shown on Overview, pinned first then newest. RLS: org members read; staff (owner/admin/teacher) write. UI create via `#announcement-modal` (title, message, pin toggle) for owner/admin/teacher, delete for author or admin/owner, students read-only; mock mode seeds 2 announcements per workspace mode.
+8. **Private Lesson Notes (`lesson_notes`):** Focus Player Notes tab is real when signed in — list own notes for the current lesson (newest first), add a note with optional `mm:ss` timestamp, delete own notes. RLS is own-rows-only plus active org membership, so staff/admins cannot read another user's notes; included in `export_my_data()`. Mock mode simulates locally. **Live DB note:** run [`supabase/lesson_notes.sql`](./supabase/lesson_notes.sql) once in the Supabase SQL Editor (idempotent) before live notes work on an existing project; fresh installs get it from `schema.sql`. Q&A remains Preview (browser-only).
 
 ### Verification Evidence (Separated Honestly by Environment)
 - **Live Supabase — `anon` security & RPC (re-verified in Phase 2B, Confirm email ON):**
@@ -35,7 +36,7 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
 
 ### Still Mock / Preview / Pending Manual Check
 - **Manual live 2-browser UI walkthrough pending:** With Confirm email ON, sign in across two real browser sessions on GitHub Pages to click through Assignments, Attendance, Fees, Community, and issuing/scanning a live Certificate.
-- **Still mock/preview:** AI Tutor (canned local replies), fallback video scrubber (when no YouTube/Vimeo embed URL is set — no video upload/hosting), Community likes/replies/XP leaderboard, Notes/Q&A, real payment gateways (global MoR or regional JazzCash/EasyPaisa/Raast), WhatsApp alerts, subdomains, and PWA.
+- **Still mock/preview:** AI Tutor (canned local replies), fallback video scrubber (when no YouTube/Vimeo embed URL is set — no video upload/hosting), Community likes/replies/XP leaderboard, Q&A (browser-only; private Lesson Notes are live), real payment gateways (global MoR or regional JazzCash/EasyPaisa/Raast), WhatsApp alerts, subdomains, and PWA.
 
 ## Core Architecture
 - **Single Data Layer ([`db.js`](./db.js)):** Unified Supabase + offline Mock Mode wrapper; blocks any `service_role` JWT in frontend config.
@@ -55,8 +56,9 @@ prism-lms/
 │   ├── qrcode.js                 # Local MIT qrcode-generator@1.4.4
 │   └── supabase.js               # Local @supabase/supabase-js@2.49.1 UMD
 ├── supabase/
-│   ├── schema.sql                # 17 tables, triggers, RPCs, grants, strict RLS policies
+│   ├── schema.sql                # 18 tables, triggers, RPCs, grants, strict RLS policies
 │   ├── fee_receipt_rpc.sql       # Idempotent manual fee receipt RPC migration (run once live)
+│   ├── lesson_notes.sql          # Idempotent private lesson notes migration (run once live)
 │   ├── grant_fix.sql             # Idempotent least-privilege grant patch
 │   ├── rls_test_local.sql        # Local Postgres 16 cross-tenant & RBAC test
 │   └── verify_rls.mjs            # 29-assertion Supabase RLS test runner (native fetch)
