@@ -1233,6 +1233,21 @@
     return data || [];
   }
 
+  /* All quiz attempts in an org (Reports). RLS: owner or org staff read,
+     so students only ever receive their own attempts. */
+  async function listOrgQuizAttempts(orgId) {
+    if (!client || !orgId) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('quiz_attempts')
+      .select('id, organization_id, quiz_id, user_id, score_percent, correct_count, total_questions, passed, created_at')
+      .eq('organization_id', orgId)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return data || [];
+  }
+
   async function listLessonQuizData(lessonId) {
     const quizzes = await listLessonQuizzes(lessonId);
     const attempts = await listQuizAttempts(quizzes.map((q) => q.id));
@@ -1432,6 +1447,7 @@
     acceptLessonAnswer,
     listLessonQuizzes,
     listQuizAttempts,
+    listOrgQuizAttempts,
     listLessonQuizData,
     createQuiz,
     deleteQuiz,

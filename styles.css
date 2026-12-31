@@ -1205,3 +1205,13 @@ tr:last-child td { border-bottom: none; }
   .header-actions .btn { flex: 1; }
   .kpi-grid { grid-template-columns: 1fr 1fr; }
 }
+
+/* Print: only the report area */
+@media print {
+  .sidebar, .sidebar-backdrop, .topbar, .no-print, #toast, .modal-backdrop { display: none !important; }
+  .app-shell, .content-wrap, .main-col { display: block !important; margin: 0 !important; padding: 0 !important; }
+  body { background: #fff !important; color: #000 !important; }
+  .card { box-shadow: none !important; border: 1px solid #ccc !important; }
+  table { min-width: 0 !important; width: 100%; }
+  .table-wrap { overflow: visible !important; }
+}

@@ -12,6 +12,7 @@
     attendance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 15 2 2 4-4"/></svg>',
     fees: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>',
     certificates: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="8" r="5"/><path d="m8.2 12.6-1.2 8.4L12 18l5 3-1.2-8.4"/></svg>',
+    reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/></svg>',
     settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
     sun: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
     moon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
@@ -89,6 +90,10 @@
     lessonQuizzes: {}, // lessonId -> { quizzes, attempts } (live only)
     lessonQuizzesLoading: {},
     lessonQuizzesError: {},
+    reportQuizAttempts: null, // org quiz attempts for Reports (live only)
+    reportQuizOrgId: null,
+    reportQuizLoading: false,
+    reportQuizError: false,
     orgMembers: null, // admin member-management list for active org (live only)
     orgInvitations: null, // pending invitations for active org (live only)
     membersLoading: false,
@@ -560,6 +565,7 @@
       { id: 'attendance', label: t('attendance'), show: mods.attendance },
       { id: 'fees', label: t('fees'), show: mods.fees && can.viewFees() },
       { id: 'certificates', label: t('certificates'), show: mods.certificates },
+      { id: 'reports', label: t('reports'), show: true },
       { id: 'settings', label: t('settings'), show: can.manageSettings() },
     ];
 
@@ -2316,6 +2322,141 @@
     `;
   }
 
+  /* ---------------- REPORTS ---------------- */
+  function ensureReportQuizAttempts() {
+    const org = activeOrg();
+    if (!org || live.reportQuizLoading) return;
+    if (live.reportQuizOrgId === org.id && (live.reportQuizAttempts || live.reportQuizError)) return;
+    live.reportQuizLoading = true;
+    DB.listOrgQuizAttempts(org.id)
+      .then((rows) => { live.reportQuizAttempts = rows || []; live.reportQuizOrgId = org.id; live.reportQuizError = false; })
+      .catch(() => { live.reportQuizAttempts = []; live.reportQuizOrgId = org.id; live.reportQuizError = true; })
+      .finally(() => { live.reportQuizLoading = false; if (state.view === 'reports') renderMain(); });
+  }
+
+  function pct(done, total) { return total ? Math.round((done / total) * 100) : null; }
+  function avg(nums) { return nums.length ? Math.round(nums.reduce((a, b) => a + b, 0) / nums.length) : null; }
+
+  function computeReportRows() {
+    const role = effectiveRole();
+    if (isLiveAuthed() && activeOrg()) {
+      ensureReportQuizAttempts();
+      const uid = live.session.user.id;
+      const totalLessons = live.slice.lessons.length;
+      const totalAssign = live.slice.assignments.length;
+      const maxByAssign = {};
+      live.slice.assignments.forEach((a) => { maxByAssign[a.id] = a.max_score || 100; });
+      let students = live.members.filter((mb) => mb.role === 'student');
+      if (role === 'student') students = students.filter((mb) => mb.user_id === uid);
+      if (!students.length && role === 'student') {
+        students = [{ user_id: uid, full_name: (live.profile && live.profile.full_name) || live.session.user.email, email: live.session.user.email }];
+      }
+      return students.map((mb) => {
+        const id = mb.user_id;
+        const done = live.slice.progress.filter((p) => p.user_id === id && p.completed).length;
+        const subs = live.slice.submissions.filter((s) => s.user_id === id);
+        const graded = subs.filter((s) => s.status === 'graded' && s.score !== null && s.score !== undefined);
+        const scores = graded.map((s) => Math.round((Number(s.score) / (maxByAssign[s.assignment_id] || 100)) * 100));
+        const attempts = (live.reportQuizAttempts || []).filter((a) => a.user_id === id);
+        const qScores = attempts.map((a) => Number(a.score_percent) || 0);
+        const att = live.slice.attendance.filter((a) => a.user_id === id);
+        const attOk = att.filter((a) => a.status === 'present' || a.status === 'late').length;
+        const fees = live.slice.fees.filter((f) => f.user_id === id);
+        return {
+          name: mb.full_name || mb.email || String(id).slice(0, 8),
+          lessonsPct: pct(done, totalLessons), lessonsDone: done, lessonsTotal: totalLessons,
+          submitted: subs.length, assignmentsTotal: totalAssign, graded: graded.length, avgScore: avg(scores),
+          quizAttempts: attempts.length, quizBest: qScores.length ? Math.max(...qScores) : null, quizAvg: avg(qScores),
+          attendancePct: pct(attOk, att.length),
+          feesPaid: fees.filter((f) => f.status === 'paid').length,
+          feesPending: fees.filter((f) => f.status !== 'paid').length,
+        };
+      });
+    }
+    // Mock from seeds
+    const d = ms().data;
+    const names = new Set();
+    (d.attendance || []).forEach((a) => names.add(a.name));
+    (d.assignments || []).forEach((a) => names.add(a.student));
+    (d.members || []).filter((m) => m.role === 'student').forEach((m) => names.add(m.name));
+    let list = [...names];
+    const myName = (window.PRISM_ROLES.find((r) => r.id === 'student') || {}).user;
+    if (role === 'student') list = list.filter((n) => n === myName);
+    const allLessons = (d.courses || []).flatMap((c) => c.lessons || []);
+    const myDone = allLessons.filter((l) => l.completed).length;
+    const quizAttempts = Object.values(d.quizzes || {}).flatMap((qs) => (qs || []).flatMap((q) => q.attempts || []));
+    return list.map((name) => {
+      const isMine = name === myName;
+      const subs = (d.assignments || []).filter((a) => a.student === name);
+      const graded = subs.filter((a) => a.status === 'graded' && a.score !== null);
+      const scores = graded.map((a) => Math.round((a.score / (a.maxScore || 100)) * 100));
+      const attempts = quizAttempts.filter((a) => a.author === name);
+      const qScores = attempts.map((a) => Number(a.scorePercent) || 0);
+      const att = (d.attendance || []).find((a) => a.name === name);
+      const fees = (d.fees || []).filter((f) => f.student === name);
+      return {
+        name,
+        lessonsPct: isMine ? pct(myDone, allLessons.length) : null,
+        lessonsDone: isMine ? myDone : null, lessonsTotal: allLessons.length,
+        submitted: subs.length, assignmentsTotal: null, graded: graded.length, avgScore: avg(scores),
+        quizAttempts: attempts.length, quizBest: qScores.length ? Math.max(...qScores) : null, quizAvg: avg(qScores),
+        attendancePct: att ? att.rate : null,
+        feesPaid: fees.filter((f) => f.status === 'paid').length,
+        feesPending: fees.filter((f) => f.status !== 'paid').length,
+      };
+    });
+  }
+
+  function reportCsv(rows) {
+    const head = ['Student', 'Lessons %', 'Lessons done', 'Lessons total', 'Assignments submitted', 'Assignments graded', 'Avg score %', 'Quiz attempts', 'Quiz best %', 'Quiz avg %', 'Attendance %', 'Fees paid', 'Fees pending'];
+    const cell = (v) => {
+      const s = String(v === null || v === undefined ? '' : v);
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const lines = rows.map((r) => [r.name, r.lessonsPct, r.lessonsDone, r.lessonsTotal, r.submitted, r.graded, r.avgScore, r.quizAttempts, r.quizBest, r.quizAvg, r.attendancePct, r.feesPaid, r.feesPending].map(cell).join(','));
+    return [head.join(','), ...lines].join('\n');
+  }
+
+  function renderReports() {
+    const role = effectiveRole();
+    const rows = computeReportRows();
+    const dash = (v, suffix) => (v === null || v === undefined ? '—' : v + (suffix || ''));
+    const body = rows.length ? rows.map((r) => `<tr>
+      <td><strong>${esc(r.name)}</strong></td>
+      <td class="mono">${dash(r.lessonsPct, '%')}${r.lessonsDone !== null && r.lessonsDone !== undefined ? ` <span class="muted small">(${r.lessonsDone}/${r.lessonsTotal})</span>` : ''}</td>
+      <td class="mono">${r.submitted}${r.assignmentsTotal !== null && r.assignmentsTotal !== undefined ? '/' + r.assignmentsTotal : ''} ${esc(t('submittedWord'))} · ${r.graded} ${esc(t('gradedWord'))}</td>
+      <td class="mono">${dash(r.avgScore, '%')}</td>
+      <td class="mono">${r.quizAttempts ? `${r.quizBest}% / ${r.quizAvg}% <span class="muted small">(${r.quizAttempts} ${esc(t('attemptsWord'))})</span>` : '—'}</td>
+      <td class="mono">${dash(r.attendancePct, '%')}</td>
+      <td class="mono">${r.feesPaid} / ${r.feesPending}</td>
+    </tr>`).join('') : `<tr><td colspan="7" class="muted">${esc(t('reportEmpty'))}</td></tr>`;
+    return `<section class="stack print-area">
+      <div class="row-between" style="flex-wrap:wrap;gap:10px">
+        <div>
+          <h1 class="page-title">${esc(role === 'student' ? t('myReportTitle') : t('reportsTitle'))}</h1>
+          <p class="page-subtitle">${esc(t('reportsDesc'))}</p>
+        </div>
+        <div class="row no-print" style="gap:8px">
+          <button type="button" class="btn btn-secondary" id="btn-report-csv">${esc(t('exportCsv'))}</button>
+          <button type="button" class="btn btn-primary" id="btn-report-print">${esc(t('printReport'))}</button>
+        </div>
+      </div>
+      ${isLiveAuthed() && live.reportQuizLoading ? `<div class="preview-notice no-print">${esc(t('reportLoadingQuiz'))}</div>` : ''}
+      ${isLiveAuthed() && live.reportQuizError ? `<div class="preview-notice no-print">${esc(t('reportQuizError'))}</div>` : ''}
+      <div class="card table-wrap">
+        <table class="data-table">
+          <thead><tr>
+            <th>${esc(t('reportStudent'))}</th><th>${esc(t('reportLessons'))}</th>
+            <th>${esc(t('reportAssignments'))}</th><th>${esc(t('reportAvgScore'))}</th>
+            <th>${esc(t('reportQuizzes'))}</th><th>${esc(t('reportAttendance'))}</th>
+            <th>${esc(t('reportFees'))}</th>
+          </tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>
+    </section>`;
+  }
+
   function renderSettings() {
     if (!can.manageSettings()) return renderRestricted();
     const mc = modeCfg();
@@ -2387,6 +2528,7 @@
       case 'attendance': main.innerHTML = renderAttendance(); break;
       case 'fees': main.innerHTML = renderFees(); break;
       case 'certificates': main.innerHTML = renderCertificates(); break;
+      case 'reports': main.innerHTML = renderReports(); break;
       case 'settings': main.innerHTML = renderSettings(); break;
       default: main.innerHTML = renderOverview(); break;
     }
@@ -2552,6 +2694,7 @@
     actions.push({ label: t('overview'), sub: 'View', run: () => { state.view = 'overview'; render(); } });
     actions.push({ label: tr.assignments, sub: 'View', run: () => { state.view = 'assignments'; render(); } });
     if (mods.certificates) actions.push({ label: t('certificates'), sub: 'View', run: () => { state.view = 'certificates'; render(); } });
+    actions.push({ label: t('reports'), sub: 'View', run: () => { state.view = 'reports'; render(); } });
     if (mods.fees && can.viewFees()) actions.push({ label: t('fees'), sub: 'View', run: () => { state.view = 'fees'; render(); } });
     if (!isLiveAuthed()) {
       Object.values(window.PRISM_MODES).forEach((md) => actions.push({ label: `Switch to ${md.label}`, sub: 'Workspace Mode', run: () => switchMode(md.id) }));
@@ -2707,6 +2850,17 @@
     const cmdBtn = e.target.closest('[data-cmd-idx]');
     if (cmdBtn) { const act = (window.__cmdList || [])[Number(cmdBtn.dataset.cmdIdx)]; document.getElementById('cmd-modal').classList.remove('open'); if (act) act.run(); return; }
 
+    if (e.target.closest('#btn-report-print')) { window.print(); return; }
+    if (e.target.closest('#btn-report-csv')) {
+      const csv = '\uFEFF' + reportCsv(computeReportRows());
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'prism-report.csv';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
     const viewBtn = e.target.closest('[data-view]');
     if (viewBtn) {
       live.publicVerifyOpen = false;
