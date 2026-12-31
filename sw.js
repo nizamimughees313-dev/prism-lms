@@ -7,7 +7,7 @@
  */
 'use strict';
 
-var CACHE_VERSION = 'prism-shell-v1';
+var CACHE_VERSION = 'prism-shell-v2';
 
 var APP_SHELL = [
   './',

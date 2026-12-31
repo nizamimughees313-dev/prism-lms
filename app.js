@@ -1450,7 +1450,7 @@
           : resourceList.length ? resourceList.map((r) => `<div class="row-between" style="flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:8px">
           <span style="font-size:13px;font-weight:500">${esc(r.title)} <span class="tag">${esc(typeLabel(r.type))}</span></span>
           <span class="row" style="gap:6px">
-            ${r.url ? `<a class="btn btn-secondary btn-sm" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(t('openResource'))}</a>`
+            ${r.url && /^https:\/\//i.test(r.url) ? `<a class="btn btn-secondary btn-sm" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(t('openResource'))}</a>`
               : `<button type="button" class="btn btn-secondary btn-sm" data-toast="Saved demo file: ${esc(r.title)}">${esc(t('saveOffline'))}</button>`}
             ${can.manageResources() ? `<button type="button" class="btn btn-danger btn-sm" data-delete-resource="${esc(r.id)}">${esc(t('deleteResource'))}</button>` : ''}
           </span>
@@ -1461,8 +1461,12 @@
     const lessonIdx = course.lessons.findIndex((l) => l.id === lesson.id);
     const cp = lesson.checkpoint;
 
-    const stageHtml = lesson.videoEmbedUrl
-      ? `<iframe class="video-embed-frame" src="${esc(lesson.videoEmbedUrl)}" title="${esc(lesson.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`
+    // Re-validate at render: DB only enforces https, so never iframe a raw
+    // stored URL — only a normalized YouTube/Vimeo embed survives.
+    let safeEmbedUrl = '';
+    try { safeEmbedUrl = lesson.videoEmbedUrl ? DB.normalizeVideoEmbedUrl(lesson.videoEmbedUrl) : ''; } catch (_) { safeEmbedUrl = ''; }
+    const stageHtml = safeEmbedUrl
+      ? `<iframe class="video-embed-frame" src="${esc(safeEmbedUrl)}" title="${esc(lesson.title)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`
       : `<div class="player-stage">
           <div class="player-stage-top">
             <span class="tag" style="background:rgba(255,255,255,0.16);color:#fff">${esc(t('videoSimBadge'))}</span>
@@ -2765,7 +2769,10 @@
   function reportCsv(rows) {
     const head = ['Student', 'Lessons %', 'Lessons done', 'Lessons total', 'Assignments submitted', 'Assignments graded', 'Avg score %', 'Quiz attempts', 'Quiz best %', 'Quiz avg %', 'Attendance %', 'Fees paid', 'Fees pending'];
     const cell = (v) => {
-      const s = String(v === null || v === undefined ? '' : v);
+      let s = String(v === null || v === undefined ? '' : v);
+      // CSV formula-injection guard: a name starting with = + - @ (or tab/CR
+      // before one) would execute as a formula in Excel/Sheets.
+      if (/^[\t\r]*[=+\-@]/.test(s)) s = "'" + s;
       return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     };
     const lines = rows.map((r) => [r.name, r.lessonsPct, r.lessonsDone, r.lessonsTotal, r.submitted, r.graded, r.avgScore, r.quizAttempts, r.quizBest, r.quizAvg, r.attendancePct, r.feesPaid, r.feesPending].map(cell).join(','));

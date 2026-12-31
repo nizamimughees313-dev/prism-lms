@@ -210,7 +210,11 @@
     if (u.protocol !== 'https:') throw new Error('INVALID_EMBED_URL');
     const host = u.hostname.replace(/^www\./, '').toLowerCase();
     if (host === 'youtube.com' || host === 'm.youtube.com') {
-      if (u.pathname.startsWith('/embed/')) return u.toString();
+      if (u.pathname.startsWith('/embed/')) {
+        const eid = u.pathname.slice('/embed/'.length).split('/')[0];
+        if (eid && /^[\w-]{6,20}$/.test(eid)) return `https://www.youtube.com/embed/${eid}`;
+        throw new Error('INVALID_EMBED_URL');
+      }
       const v = u.searchParams.get('v');
       if (v && /^[\w-]{6,20}$/.test(v)) return `https://www.youtube.com/embed/${v}`;
     }
@@ -223,7 +227,9 @@
       if (id && /^\d+$/.test(id)) return `https://player.vimeo.com/video/${id}`;
     }
     if (host === 'player.vimeo.com' && u.pathname.startsWith('/video/')) {
-      return u.toString();
+      const vid = u.pathname.slice('/video/'.length).split('/')[0];
+      if (vid && /^\d+$/.test(vid)) return `https://player.vimeo.com/video/${vid}`;
+      throw new Error('INVALID_EMBED_URL');
     }
     throw new Error('INVALID_EMBED_URL');
   }

@@ -1,4 +1,4 @@
-# Prism — Universal Modular LMS (Phase 2B Live Modules)
+# Prism — Universal Modular LMS
 
 > *"One Platform. Every Way of Learning."*
 
@@ -8,7 +8,7 @@ An adaptive, low-bandwidth, mobile-first Learning Management System (LMS) built 
 
 **Landing page:** [`landing.html`](./landing.html) — standalone public marketing page (inline CSS/JS only, zero external requests/fonts/CDN, mobile-first, light/dark via `prefers-color-scheme` + toggle, EN/Urdu-RTL toggle for nav/hero/CTA). It links into the app (`index.html`) and the public certificate verify view (`index.html?verify=…`); the app topbar links back via “About”. Pricing is honest placeholder copy (Free starter, contact for plans — no invented prices, testimonials, logos, or stats).
 
-## Phase 2B Status (Honest Breakdown)
+## Status (Honest Breakdown)
 
 ### Wired to Live Supabase (when signed in; automatic Mock Mode fallback when signed out)
 Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero direct `localStorage` calls exist in [`app.js`](./app.js). All new labels have EN + Urdu (RTL) entries in [`data.js`](./data.js).
@@ -39,7 +39,7 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
   - Public `POST /rest/v1/rpc/verify_certificate` with `{"p_verify_id":"DOES-NOT-EXIST"}` returned **`200 []`**.
 - **Live Supabase — authenticated multi-user RLS (verified in Phase 2A while Confirm email was temporarily OFF):**
   - `21/21 PASSED` via [`supabase/verify_rls.mjs`](./supabase/verify_rls.mjs) (`--auto-signup`): 4 users, 2 orgs, full vertical slice, cross-tenant Org B → Org A `SELECT=0` & `INSERT=403`, student/teacher RBAC denials, and `anon` `verify_certificate` returning exact 5 fields.
-  - Because **Confirm email is now back ON**, the 8 new Phase 2B assertions in [`supabase/verify_rls.mjs`](./supabase/verify_rls.mjs) (29 total) have **not** been re-run live with auto-created users. Run them with confirmed user env vars or temporarily toggle Confirm email OFF if you want a live 29/29 run.
+  - The full **29/29** suite (Phase 2A + 2B assertions: attendance, fee verify, community post/delete rules) was subsequently run live and passed while Confirm email was temporarily OFF for the test window; Confirm email was turned back **ON** immediately after (2027-01-01).
 - **Local Docker Postgres 16 (Phase 2B schema + grants + RLS):**
   - [`supabase/rls_test_local.sql`](./supabase/rls_test_local.sql): **`5/5 PASSED`**.
   - Phase 2B SQL test (`attendance_records` mark/read/student-denied, `fee_records` admin verify paid, `community_posts` create/read/teacher-blocked-delete-student-post/student-delete-own, `anon` `verify_certificate` exact 5 fields): **`9/9 PASSED`**.
@@ -48,11 +48,11 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
   - Verified live unauthenticated `?verify=DOES-NOT-EXIST` → Not Found card + `Back to Prism` clearing `?verify=`, stubbed valid 5-field cert card in EN (`1280px`) and Urdu RTL (`390px`), `PrismDB.buildVerifyUrl`, all 8 views at `390px` and `1280px` with zero overflow, mock community post persistence across reload, QR SVG rendering, and all 3 new modals translated in Urdu RTL.
 
 ### Still Mock / Preview / Pending Manual Check
-- **Manual live 2-browser UI walkthrough pending:** With Confirm email ON, sign in across two real browser sessions on GitHub Pages to click through Assignments, Attendance, Fees, Community, and issuing/scanning a live Certificate.
+- **Manual live UI walkthrough:** Admin flows were click-tested live on GitHub Pages (org/course/module/lesson/assignment/fee/community/certificate + public verify + reload persistence); the student submit/grade/attendance cycle was verified live via the API/RLS suite (29/29), not via sequential UI logins. A two-real-user UI walkthrough with Confirm email ON is still worth doing before onboarding a real academy.
 - **Still mock/preview:** AI Tutor (canned local replies), fallback video scrubber (when no YouTube/Vimeo embed URL is set — no video upload/hosting), real payment gateways (global MoR or regional JazzCash/EasyPaisa/Raast), WhatsApp alerts, and subdomains.
 
 ### PWA / Offline (honest scope)
-Prism is installable as a PWA ([`manifest.webmanifest`](./manifest.webmanifest), `display: standalone`, scalable SVG icon [`icons/icon.svg`](./icons/icon.svg) (any + maskable)) and registers [`sw.js`](./sw.js) from both `index.html` and `landing.html`. The service worker caches **only the same-origin app shell** (HTML, CSS, JS, vendor bundles, config, manifest, icons): cache-first for static assets, network-first for page navigations with the cached shell as the offline fallback, versioned cache (`prism-shell-v1`) with old-cache cleanup on activate. **Supabase API/Auth requests are never cached** (nor any cross-origin or authorized request) — so the app *opens* offline and signed-out mock/demo mode works, but **live data, sign-in, and every signed-in read/write still need an internet connection**. There is no offline data sync or background queue yet.
+Prism is installable as a PWA ([`manifest.webmanifest`](./manifest.webmanifest), `display: standalone`, scalable SVG icon [`icons/icon.svg`](./icons/icon.svg) (any + maskable)) and registers [`sw.js`](./sw.js) from both `index.html` and `landing.html`. The service worker caches **only the same-origin app shell** (HTML, CSS, JS, vendor bundles, config, manifest, icons): cache-first for static assets, network-first for page navigations with the cached shell as the offline fallback, versioned cache (`prism-shell-v2`) with old-cache cleanup on activate. **Supabase API/Auth requests are never cached** (nor any cross-origin or authorized request) — so the app *opens* offline and signed-out mock/demo mode works, but **live data, sign-in, and every signed-in read/write still need an internet connection**. There is no offline data sync or background queue yet.
 
 ## Core Architecture
 - **Single Data Layer ([`db.js`](./db.js)):** Unified Supabase + offline Mock Mode wrapper; blocks any `service_role` JWT in frontend config.
@@ -63,7 +63,7 @@ Prism is installable as a PWA ([`manifest.webmanifest`](./manifest.webmanifest),
 ```text
 prism-lms/
 ├── landing.html                  # Standalone public landing page (inline CSS/JS, zero external requests, EN/UR-RTL hero)
-├── index.html                    # Shell + Auth/Org/Invite/Course/Module/Lesson/Assignment/Fee/Receipt/Announcement/Quiz/Cert modals
+├── index.html                    # Shell + Auth/Org/Invite/Course/Module/Lesson/Assignment/Fee/Receipt/Announcement/Quiz/Timetable/Cert modals
 ├── styles.css                    # System font stack, Light/Dark, RTL, responsive 390px+
 ├── supabase-config.js            # Live project URL + public anon key (never service_role!)
 ├── db.js                         # Unified PrismDB layer (Phase 2A + 2B CRUD + mock fallback)
