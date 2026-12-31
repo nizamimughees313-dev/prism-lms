@@ -1277,7 +1277,7 @@
   }
 
   /* ---------------- Lesson Resource Links (staff add; members open) ----------------
-     Links only for now (file upload/storage later). Type is auto-detected
+     Links plus uploaded files (Storage section below). Type is auto-detected
      from the URL here and re-derived by a Postgres trigger, so a client
      cannot mislabel a resource. */
 
@@ -1343,7 +1343,7 @@
     return data;
   }
 
-  async function deleteLessonResource(resourceId) {
+  async function deleteLessonResource(resourceId, storagePath) {
     if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
     const session = await getSession();
     if (!session) throw new Error('AUTH_REQUIRED');
@@ -1352,6 +1352,167 @@
       .delete()
       .eq('id', resourceId);
     if (error) throw error;
+    // Best-effort: remove the uploaded object too (row is already gone).
+    if (storagePath && client.storage) {
+      try { await client.storage.from(LESSON_FILES_BUCKET).remove([storagePath]); } catch (_) { /* orphan cleanup is best-effort */ }
+    }
+  }
+
+  /* ---------------- Lesson File Uploads (Supabase Storage, private bucket) --
+     Bucket "lesson-files" is private; objects live at orgId/lessonId/file.
+     Storage RLS (supabase/storage_resources.sql): org members read, staff
+     write. Members open files via short-lived signed URLs only. */
+
+  const LESSON_FILES_BUCKET = 'lesson-files';
+  const MAX_LESSON_FILE_BYTES = 10 * 1024 * 1024;
+  const ALLOWED_FILE_EXTS = new Set([
+    'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg',
+    'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'csv', 'rtf', 'odt',
+    'zip', 'mp3', 'mp4', 'webm', 'mov', 'm4v',
+  ]);
+
+  function fileExtension(name) {
+    const m = String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+    return m ? m[1] : '';
+  }
+
+  function sanitizeFileName(name) {
+    const base = String(name || 'file').split(/[\\/]/).pop()
+      .replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 120);
+    return base || 'file';
+  }
+
+  function isStorageMissingError(err) {
+    const msg = String((err && err.message) || err || '').toLowerCase();
+    return msg.includes('bucket not found') || msg.includes('bucket does not exist')
+      || (err && (err.statusCode === '404' || err.status === 404) && msg.includes('bucket'));
+  }
+
+  async function uploadLessonFile({ orgId, lessonId, file, title } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    if (!file || !file.name) throw new Error('NO_FILE');
+    if (Number(file.size) > MAX_LESSON_FILE_BYTES) throw new Error('FILE_TOO_LARGE');
+    if (!ALLOWED_FILE_EXTS.has(fileExtension(file.name))) throw new Error('FILE_TYPE_NOT_ALLOWED');
+    const safeName = sanitizeFileName(file.name);
+    const unique = (window.crypto && typeof window.crypto.randomUUID === 'function')
+      ? window.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const storagePath = `${orgId}/${lessonId}/${unique}-${safeName}`;
+    const up = await client.storage.from(LESSON_FILES_BUCKET)
+      .upload(storagePath, file, { contentType: file.type || 'application/octet-stream', upsert: false });
+    if (up.error) {
+      if (isStorageMissingError(up.error)) throw new Error('STORAGE_BUCKET_MISSING');
+      throw up.error;
+    }
+    const cleanTitle = String(title || '').trim().slice(0, 180) || safeName.slice(0, 180);
+    const { data, error } = await client
+      .from('lesson_resources')
+      .insert({
+        organization_id: orgId,
+        lesson_id: lessonId,
+        author_id: session.user.id,
+        title: cleanTitle,
+        url: null,
+        storage_path: storagePath,
+        file_name: safeName,
+        file_size: Number(file.size) || null,
+        mime_type: file.type || null,
+        resource_type: detectResourceType(safeName),
+      })
+      .select()
+      .single();
+    if (error) {
+      // Roll back the orphaned object so storage never fills with dead files.
+      try { await client.storage.from(LESSON_FILES_BUCKET).remove([storagePath]); } catch (_) { /* best-effort */ }
+      if (isStorageMissingError(error)) throw new Error('STORAGE_BUCKET_MISSING');
+      throw error;
+    }
+    return data;
+  }
+
+  async function getLessonFileUrl(storagePath) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { data, error } = await client.storage.from(LESSON_FILES_BUCKET)
+      .createSignedUrl(storagePath, 3600);
+    if (error) {
+      if (isStorageMissingError(error)) throw new Error('STORAGE_BUCKET_MISSING');
+      throw error;
+    }
+    return data && data.signedUrl;
+  }
+
+  /* ---------------- AI Tutor (bring-your-own Gemini API key) ---------------
+     The user's Gemini key lives ONLY in this browser's localStorage and is
+     sent ONLY to Google's generativelanguage API when they ask a question.
+     It is never sent to Supabase, never stored server-side, and can be
+     removed any time. Without a key the UI falls back to the local preview. */
+
+  const GEMINI_KEY_STORAGE = 'prism_gemini_key_v1';
+  const GEMINI_MODEL = 'gemini-2.0-flash';
+
+  function getGeminiKey() {
+    try { return String(localStorage.getItem(GEMINI_KEY_STORAGE) || '').trim(); } catch (_) { return ''; }
+  }
+
+  function hasGeminiKey() { return Boolean(getGeminiKey()); }
+
+  function setGeminiKey(key) {
+    const clean = String(key || '').trim();
+    if (!clean || clean.length < 20 || /\s/.test(clean)) throw new Error('INVALID_GEMINI_KEY');
+    localStorage.setItem(GEMINI_KEY_STORAGE, clean);
+    return clean;
+  }
+
+  function clearGeminiKey() {
+    try { localStorage.removeItem(GEMINI_KEY_STORAGE); } catch (_) { /* ignore */ }
+  }
+
+  async function askGeminiTutor({ courseTitle, lessonTitle, lessonSummary, question, history, lang } = {}) {
+    const key = getGeminiKey();
+    if (!key) throw new Error('GEMINI_KEY_MISSING');
+    const q = String(question || '').trim();
+    if (!q) throw new Error('GEMINI_EMPTY_QUESTION');
+    const systemText = [
+      'You are a friendly tutor inside an LMS lesson. Answer the student\'s question about this lesson clearly and concisely (under 200 words unless asked for more).',
+      'Use simple language, give a short example when helpful, and if the question is unrelated to the lesson, gently steer back.',
+      lang === 'ur' ? 'Reply in Urdu (Roman Urdu is fine if the student wrote in Roman Urdu).' : 'Reply in the language the student used.',
+      courseTitle ? `Course: ${courseTitle}` : '',
+      lessonTitle ? `Lesson: ${lessonTitle}` : '',
+      lessonSummary ? `Lesson summary: ${lessonSummary}` : '',
+    ].filter(Boolean).join('\n');
+    const contents = [];
+    (Array.isArray(history) ? history.slice(-6) : []).forEach((m) => {
+      if (m && m.text) contents.push({ role: m.role === 'user' ? 'user' : 'model', parts: [{ text: String(m.text).slice(0, 2000) }] });
+    });
+    contents.push({ role: 'user', parts: [{ text: q.slice(0, 2000) }] });
+    let res;
+    try {
+      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemText }] },
+          contents,
+          generationConfig: { temperature: 0.6, maxOutputTokens: 800 },
+        }),
+      });
+    } catch (_) {
+      throw new Error('GEMINI_NETWORK');
+    }
+    if (res.status === 429) throw new Error('GEMINI_RATE_LIMIT');
+    if (res.status === 400 || res.status === 401 || res.status === 403) throw new Error('GEMINI_KEY_INVALID');
+    if (!res.ok) throw new Error('GEMINI_ERROR');
+    let data = null;
+    try { data = await res.json(); } catch (_) { /* fall through */ }
+    const parts = data && data.candidates && data.candidates[0]
+      && data.candidates[0].content && data.candidates[0].content.parts;
+    const text = Array.isArray(parts) ? parts.map((p) => p.text || '').join('').trim() : '';
+    if (!text) throw new Error('GEMINI_ERROR');
+    return text;
   }
 
   /* ---------------- Checkpoint Quizzes (correct answers server-only) ----------------
@@ -1626,6 +1787,13 @@
     listLessonResources,
     createLessonResource,
     deleteLessonResource,
+    uploadLessonFile,
+    getLessonFileUrl,
+    getGeminiKey,
+    hasGeminiKey,
+    setGeminiKey,
+    clearGeminiKey,
+    askGeminiTutor,
     listLessonQuizzes,
     listQuizAttempts,
     listOrgQuizAttempts,

@@ -405,24 +405,35 @@ create table if not exists public.timetable_entries (
   check (end_time > start_time)
 );
 
--- 2.22 Lesson Resource Links (staff add https links; members read; see 9.27)
--- Links only for now (file upload/storage later). resource_type is
--- auto-detected from the URL by guard trigger (pdf/video/doc/link).
+-- 2.22 Lesson Resources (staff add https links or upload files; members read; see 9.27)
+-- A resource is EITHER an https link (url) OR an uploaded file in the private
+-- "lesson-files" Storage bucket (storage_path, see section 10). resource_type
+-- is auto-detected from the URL/file name by guard trigger (pdf/video/doc/link).
 create table if not exists public.lesson_resources (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid not null references public.organizations(id) on delete cascade,
   lesson_id uuid not null references public.lessons(id) on delete cascade,
   author_id uuid not null references auth.users(id) on delete cascade,
   title text not null check (char_length(trim(title)) between 1 and 180),
-  url text not null check (
-    char_length(url) between 12 and 2048
-    and url ~ '^https://[^[:space:]]+$'
+  url text check (
+    url is null or (char_length(url) between 12 and 2048 and url ~ '^https://[^[:space:]]+$')
   ),
+  storage_path text,
+  file_name text,
+  file_size bigint check (file_size is null or (file_size >= 0 and file_size <= 10485760)),
+  mime_type text,
   resource_type text not null default 'link'
     check (resource_type in ('pdf', 'video', 'doc', 'link')),
   created_at timestamptz not null default timezone('utc', now()),
-  updated_at timestamptz not null default timezone('utc', now())
+  updated_at timestamptz not null default timezone('utc', now()),
+  constraint lesson_resources_link_or_file_check check (url is not null or storage_path is not null)
 );
+-- Existing installs (url was NOT NULL before file uploads):
+alter table public.lesson_resources add column if not exists storage_path text;
+alter table public.lesson_resources add column if not exists file_name text;
+alter table public.lesson_resources add column if not exists file_size bigint;
+alter table public.lesson_resources add column if not exists mime_type text;
+alter table public.lesson_resources alter column url drop not null;
 
 -- 2.23 Privacy / GDPR Requests (Export & Delete-my-data tracking)
 create table if not exists public.privacy_requests (
@@ -672,6 +683,7 @@ begin
     new.organization_id is distinct from old.organization_id
     or new.lesson_id is distinct from old.lesson_id
     or new.author_id is distinct from old.author_id
+    or new.storage_path is distinct from old.storage_path
   ) then
     raise exception 'lesson_resources identity fields are immutable';
   end if;
@@ -682,7 +694,7 @@ begin
   ) then
     raise exception 'lesson/organization mismatch on lesson_resources';
   end if;
-  new.resource_type := public.detect_resource_type(new.url);
+  new.resource_type := public.detect_resource_type(coalesce(new.url, new.file_name, new.storage_path));
   return new;
 end; $$;
 
@@ -2465,3 +2477,92 @@ create policy privacy_select_own on public.privacy_requests
 drop policy if exists privacy_insert_own on public.privacy_requests;
 create policy privacy_insert_own on public.privacy_requests
   for insert with check (user_id = auth.uid());
+
+-- -----------------------------------------------------------------------------
+-- ---------------------------------------------------------------------------
+-- 10. Lesson File Uploads (Supabase Storage, private bucket "lesson-files")
+-- Object paths are orgId/lessonId/<file>; first folder = organization.
+-- Org members read (signed URLs), staff insert/update/delete. Same content
+-- as supabase/storage_resources.sql (sections 2-3).
+-- Private bucket (10 MB per file; common document/media types)
+-- ---------------------------------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'lesson-files', 'lesson-files', false, 10485760,
+  array[
+    'application/pdf',
+    'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.ms-excel',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-powerpoint',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'text/plain', 'text/markdown', 'text/csv', 'application/rtf',
+    'application/vnd.oasis.opendocument.text',
+    'application/zip', 'application/x-zip-compressed',
+    'audio/mpeg', 'video/mp4', 'video/webm', 'video/quicktime',
+    'application/octet-stream'
+  ]
+)
+on conflict (id) do update
+  set public = false,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+-- ---------------------------------------------------------------------------
+-- Storage RLS: first path folder = organization id
+-- ---------------------------------------------------------------------------
+-- Safe uuid extraction: malformed paths yield null (denied), never an error.
+create or replace function public.storage_org_id(p_name text)
+returns uuid
+language plpgsql
+immutable
+as $$
+declare
+  v text := split_part(coalesce(p_name, ''), '/', 1);
+begin
+  if v ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+    return v::uuid;
+  end if;
+  return null;
+end; $$;
+
+revoke all on function public.storage_org_id(text) from public, anon;
+grant execute on function public.storage_org_id(text) to authenticated;
+
+drop policy if exists lesson_files_select_member on storage.objects;
+create policy lesson_files_select_member on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'lesson-files'
+    and public.is_org_member(public.storage_org_id(name))
+  );
+
+drop policy if exists lesson_files_insert_staff on storage.objects;
+create policy lesson_files_insert_staff on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'lesson-files'
+    and public.is_org_staff(public.storage_org_id(name))
+  );
+
+drop policy if exists lesson_files_update_staff on storage.objects;
+create policy lesson_files_update_staff on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'lesson-files'
+    and public.is_org_staff(public.storage_org_id(name))
+  )
+  with check (
+    bucket_id = 'lesson-files'
+    and public.is_org_staff(public.storage_org_id(name))
+  );
+
+drop policy if exists lesson_files_delete_staff on storage.objects;
+create policy lesson_files_delete_staff on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'lesson-files'
+    and public.is_org_staff(public.storage_org_id(name))
+  );

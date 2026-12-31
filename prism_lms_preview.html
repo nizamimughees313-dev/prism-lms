@@ -3,11 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- CSP (meta, since GitHub Pages cannot set headers): self + Supabase +
+       Gemini (AI tutor BYOK) + YouTube/Vimeo embeds only. 'unsafe-inline'
+       is required for inline styles and the service-worker registration. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://generativelanguage.googleapis.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
   <title>Prism — Universal Modular LMS</title>
   <meta name="description" content="One adaptive Learning Management System for schools, universities, academies, online course creators, corporate training teams, and independent learners." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpolygon points='16 6 26 24 6 24' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cline x1='16' y1='6' x2='20' y2='24' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E" />
   <meta name="theme-color" content="#0f766e" />
-      <style>
+  <style>
 /* Prism Universal LMS — Design System & Responsive Styles */
 
 :root {
@@ -5379,7 +5383,7 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
   }
 
   /* ---------------- Lesson Resource Links (staff add; members open) ----------------
-     Links only for now (file upload/storage later). Type is auto-detected
+     Links plus uploaded files (Storage section below). Type is auto-detected
      from the URL here and re-derived by a Postgres trigger, so a client
      cannot mislabel a resource. */
 
@@ -5445,7 +5449,7 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     return data;
   }
 
-  async function deleteLessonResource(resourceId) {
+  async function deleteLessonResource(resourceId, storagePath) {
     if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
     const session = await getSession();
     if (!session) throw new Error('AUTH_REQUIRED');
@@ -5454,6 +5458,167 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
       .delete()
       .eq('id', resourceId);
     if (error) throw error;
+    // Best-effort: remove the uploaded object too (row is already gone).
+    if (storagePath && client.storage) {
+      try { await client.storage.from(LESSON_FILES_BUCKET).remove([storagePath]); } catch (_) { /* orphan cleanup is best-effort */ }
+    }
+  }
+
+  /* ---------------- Lesson File Uploads (Supabase Storage, private bucket) --
+     Bucket "lesson-files" is private; objects live at orgId/lessonId/file.
+     Storage RLS (supabase/storage_resources.sql): org members read, staff
+     write. Members open files via short-lived signed URLs only. */
+
+  const LESSON_FILES_BUCKET = 'lesson-files';
+  const MAX_LESSON_FILE_BYTES = 10 * 1024 * 1024;
+  const ALLOWED_FILE_EXTS = new Set([
+    'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg',
+    'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'csv', 'rtf', 'odt',
+    'zip', 'mp3', 'mp4', 'webm', 'mov', 'm4v',
+  ]);
+
+  function fileExtension(name) {
+    const m = String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+    return m ? m[1] : '';
+  }
+
+  function sanitizeFileName(name) {
+    const base = String(name || 'file').split(/[\\/]/).pop()
+      .replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 120);
+    return base || 'file';
+  }
+
+  function isStorageMissingError(err) {
+    const msg = String((err && err.message) || err || '').toLowerCase();
+    return msg.includes('bucket not found') || msg.includes('bucket does not exist')
+      || (err && (err.statusCode === '404' || err.status === 404) && msg.includes('bucket'));
+  }
+
+  async function uploadLessonFile({ orgId, lessonId, file, title } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    if (!file || !file.name) throw new Error('NO_FILE');
+    if (Number(file.size) > MAX_LESSON_FILE_BYTES) throw new Error('FILE_TOO_LARGE');
+    if (!ALLOWED_FILE_EXTS.has(fileExtension(file.name))) throw new Error('FILE_TYPE_NOT_ALLOWED');
+    const safeName = sanitizeFileName(file.name);
+    const unique = (window.crypto && typeof window.crypto.randomUUID === 'function')
+      ? window.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const storagePath = `${orgId}/${lessonId}/${unique}-${safeName}`;
+    const up = await client.storage.from(LESSON_FILES_BUCKET)
+      .upload(storagePath, file, { contentType: file.type || 'application/octet-stream', upsert: false });
+    if (up.error) {
+      if (isStorageMissingError(up.error)) throw new Error('STORAGE_BUCKET_MISSING');
+      throw up.error;
+    }
+    const cleanTitle = String(title || '').trim().slice(0, 180) || safeName.slice(0, 180);
+    const { data, error } = await client
+      .from('lesson_resources')
+      .insert({
+        organization_id: orgId,
+        lesson_id: lessonId,
+        author_id: session.user.id,
+        title: cleanTitle,
+        url: null,
+        storage_path: storagePath,
+        file_name: safeName,
+        file_size: Number(file.size) || null,
+        mime_type: file.type || null,
+        resource_type: detectResourceType(safeName),
+      })
+      .select()
+      .single();
+    if (error) {
+      // Roll back the orphaned object so storage never fills with dead files.
+      try { await client.storage.from(LESSON_FILES_BUCKET).remove([storagePath]); } catch (_) { /* best-effort */ }
+      if (isStorageMissingError(error)) throw new Error('STORAGE_BUCKET_MISSING');
+      throw error;
+    }
+    return data;
+  }
+
+  async function getLessonFileUrl(storagePath) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { data, error } = await client.storage.from(LESSON_FILES_BUCKET)
+      .createSignedUrl(storagePath, 3600);
+    if (error) {
+      if (isStorageMissingError(error)) throw new Error('STORAGE_BUCKET_MISSING');
+      throw error;
+    }
+    return data && data.signedUrl;
+  }
+
+  /* ---------------- AI Tutor (bring-your-own Gemini API key) ---------------
+     The user's Gemini key lives ONLY in this browser's localStorage and is
+     sent ONLY to Google's generativelanguage API when they ask a question.
+     It is never sent to Supabase, never stored server-side, and can be
+     removed any time. Without a key the UI falls back to the local preview. */
+
+  const GEMINI_KEY_STORAGE = 'prism_gemini_key_v1';
+  const GEMINI_MODEL = 'gemini-2.0-flash';
+
+  function getGeminiKey() {
+    try { return String(localStorage.getItem(GEMINI_KEY_STORAGE) || '').trim(); } catch (_) { return ''; }
+  }
+
+  function hasGeminiKey() { return Boolean(getGeminiKey()); }
+
+  function setGeminiKey(key) {
+    const clean = String(key || '').trim();
+    if (!clean || clean.length < 20 || /\s/.test(clean)) throw new Error('INVALID_GEMINI_KEY');
+    localStorage.setItem(GEMINI_KEY_STORAGE, clean);
+    return clean;
+  }
+
+  function clearGeminiKey() {
+    try { localStorage.removeItem(GEMINI_KEY_STORAGE); } catch (_) { /* ignore */ }
+  }
+
+  async function askGeminiTutor({ courseTitle, lessonTitle, lessonSummary, question, history, lang } = {}) {
+    const key = getGeminiKey();
+    if (!key) throw new Error('GEMINI_KEY_MISSING');
+    const q = String(question || '').trim();
+    if (!q) throw new Error('GEMINI_EMPTY_QUESTION');
+    const systemText = [
+      'You are a friendly tutor inside an LMS lesson. Answer the student\'s question about this lesson clearly and concisely (under 200 words unless asked for more).',
+      'Use simple language, give a short example when helpful, and if the question is unrelated to the lesson, gently steer back.',
+      lang === 'ur' ? 'Reply in Urdu (Roman Urdu is fine if the student wrote in Roman Urdu).' : 'Reply in the language the student used.',
+      courseTitle ? `Course: ${courseTitle}` : '',
+      lessonTitle ? `Lesson: ${lessonTitle}` : '',
+      lessonSummary ? `Lesson summary: ${lessonSummary}` : '',
+    ].filter(Boolean).join('\n');
+    const contents = [];
+    (Array.isArray(history) ? history.slice(-6) : []).forEach((m) => {
+      if (m && m.text) contents.push({ role: m.role === 'user' ? 'user' : 'model', parts: [{ text: String(m.text).slice(0, 2000) }] });
+    });
+    contents.push({ role: 'user', parts: [{ text: q.slice(0, 2000) }] });
+    let res;
+    try {
+      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemText }] },
+          contents,
+          generationConfig: { temperature: 0.6, maxOutputTokens: 800 },
+        }),
+      });
+    } catch (_) {
+      throw new Error('GEMINI_NETWORK');
+    }
+    if (res.status === 429) throw new Error('GEMINI_RATE_LIMIT');
+    if (res.status === 400 || res.status === 401 || res.status === 403) throw new Error('GEMINI_KEY_INVALID');
+    if (!res.ok) throw new Error('GEMINI_ERROR');
+    let data = null;
+    try { data = await res.json(); } catch (_) { /* fall through */ }
+    const parts = data && data.candidates && data.candidates[0]
+      && data.candidates[0].content && data.candidates[0].content.parts;
+    const text = Array.isArray(parts) ? parts.map((p) => p.text || '').join('').trim() : '';
+    if (!text) throw new Error('GEMINI_ERROR');
+    return text;
   }
 
   /* ---------------- Checkpoint Quizzes (correct answers server-only) ----------------
@@ -5728,6 +5893,13 @@ window.PRISM_CONFIG = window.PRISM_CONFIG || {
     listLessonResources,
     createLessonResource,
     deleteLessonResource,
+    uploadLessonFile,
+    getLessonFileUrl,
+    getGeminiKey,
+    hasGeminiKey,
+    setGeminiKey,
+    clearGeminiKey,
+    askGeminiTutor,
     listLessonQuizzes,
     listQuizAttempts,
     listOrgQuizAttempts,
@@ -6084,11 +6256,11 @@ window.PRISM_I18N = {
     nextLesson: 'Next Lesson',
     prevLesson: 'Previous',
     notes: 'Notes',
-    aiTutor: 'AI Tutor (Preview)',
+    aiTutor: 'AI Tutor',
     qa: 'Q&A',
     resources: 'Resources',
     saveNote: 'Save Note',
-    askPlaceholder: 'Ask about this lesson (mock preview)…',
+    askPlaceholder: 'Ask about this lesson…',
     askBtn: 'Ask',
     summarize: 'Summarize',
     practiceQuiz: 'Practice Quiz',
@@ -6110,7 +6282,7 @@ window.PRISM_I18N = {
     syllabusTitle: 'Syllabus',
     lowBandwidth: 'Low-Bandwidth Mode Ready',
     videoSimBadge: 'Simulated player preview',
-    aiPreviewNotice: 'Preview mode: replies are mocked locally from lesson summaries, not connected to a live AI API.',
+    aiPreviewNotice: 'Preview mode: replies are mocked locally from the lesson summary. Add your own free Gemini API key below for real AI answers.',
     fastGraderSub: 'Review submissions inline, add feedback, and jump to the next pending item.',
     studentAssignSub: 'View your submitted work, teacher feedback, and turn in pending tasks.',
     submitWork: 'Submit Work',
@@ -6218,8 +6390,8 @@ window.PRISM_I18N = {
     modCertificatesDesc: 'Scannable QR codes linking to the live public verification page (sample IDs in demo mode).',
     modGamification: 'Streaks, XP & Leaderboard',
     modGamificationDesc: 'Keep learners engaged without cluttering formal portals.',
-    modAiTutor: 'In-Lesson AI Tutor (Preview)',
-    modAiTutorDesc: 'Mock local lesson Q&A preview (no live AI API connected).',
+    modAiTutor: 'In-Lesson AI Tutor',
+    modAiTutorDesc: 'Real AI answers with your own free Gemini API key (stored only in this browser); local preview without a key.',
     localSaveNote: 'All edits persist locally per workspace mode in your browser (localStorage).',
     sampleDataNote: 'Sample course & people data stays in English.',
     backendMock: 'Mock Mode',
@@ -6395,7 +6567,7 @@ window.PRISM_I18N = {
     qaBodyTooLong: 'Text is too long (max 2000 characters).',
     loadingQa: 'Loading questions…',
     qaLoadError: 'Could not load questions. Check that supabase/lesson_qa.sql has been applied.',
-    resourcesNotice: 'Resource links shared by your teachers for this lesson. File uploads come later — links for now.',
+    resourcesNotice: 'Resource links and files shared by your teachers for this lesson.',
     addResourceBtn: '+ Add Resource Link',
     resourceTitleField: 'Resource title',
     resourceUrlField: 'https:// link',
@@ -6538,6 +6710,32 @@ window.PRISM_I18N = {
     modTimetableDesc: 'Staff publish the weekly class schedule; every member sees it with today highlighted.',
     daySunday: 'Sunday', dayMonday: 'Monday', dayTuesday: 'Tuesday', dayWednesday: 'Wednesday',
     dayThursday: 'Thursday', dayFriday: 'Friday', daySaturday: 'Saturday',
+    aiLiveNotice: 'Real AI answers via Google Gemini using your own API key. Your key stays in this browser only — it is never sent to Prism or Supabase.',
+    aiKeyTitle: 'Your Gemini API key (free)',
+    aiKeyField: 'Paste Gemini API key',
+    aiKeySave: 'Save key',
+    aiKeyClear: 'Remove key',
+    aiKeySaved: 'Key saved in this browser',
+    aiKeyCleared: 'Key removed from this browser',
+    aiKeyInvalid: 'That does not look like a valid API key.',
+    aiKeyGetFree: 'Get a free key from Google AI Studio',
+    aiKeyPrivacy: 'Stored only in this browser (localStorage). Sent only to Google when you ask a question. Remove it any time.',
+    aiThinking: 'Thinking…',
+    aiErrorInvalidKey: 'Gemini rejected your API key. Check the key and try again.',
+    aiErrorRateLimit: 'Gemini free limit reached for now. Wait a bit and try again.',
+    aiErrorNetwork: 'Could not reach Gemini. Check your internet and try again.',
+    aiErrorGeneric: 'Gemini could not answer right now. Try again.',
+    whatsappShare: 'Share on WhatsApp',
+    whatsappFeeReminder: 'WhatsApp reminder',
+    feeReminderText: 'Assalamualaikum {student}, this is a fee reminder from {org}: {item} — {amount} is pending. Please pay and submit your receipt in Prism. JazakAllah!',
+    uploadFileBtn: 'Upload file',
+    uploadTitleField: 'File title (optional)',
+    fileTooLarge: 'File is too large (max 10 MB).',
+    fileTypeNotAllowed: 'This file type is not allowed.',
+    fileUploaded: 'File uploaded',
+    fileUploading: 'Uploading…',
+    storageNotReady: 'File storage is not set up yet. Ask the admin to run supabase/storage_resources.sql in Supabase.',
+    chooseFileFirst: 'Choose a file first.',
   },
   ur: {
     overview: 'جائزہ',
@@ -6571,11 +6769,11 @@ window.PRISM_I18N = {
     nextLesson: 'اگلا سبق',
     prevLesson: 'پچھلا',
     notes: 'نوٹس',
-    aiTutor: 'AI ٹیوٹر (پیش نظارہ)',
+    aiTutor: 'AI ٹیوٹر',
     qa: 'سوال و جواب',
     resources: 'وسائل',
     saveNote: 'نوٹ محفوظ کریں',
-    askPlaceholder: 'اس سبق کے بارے میں پوچھیں (ڈیمو پیش نظارہ)…',
+    askPlaceholder: 'اس سبق کے بارے میں پوچھیں…',
     askBtn: 'پوچھیں',
     summarize: 'خلاصہ',
     practiceQuiz: 'مشقی کوئز',
@@ -6597,7 +6795,7 @@ window.PRISM_I18N = {
     syllabusTitle: 'نصاب',
     lowBandwidth: 'کم انٹرنیٹ موڈ کے لیے تیار',
     videoSimBadge: 'سمیولیٹڈ ویڈیو پلیئر پیش نظارہ',
-    aiPreviewNotice: 'پیش نظارہ موڈ: جوابات سبق کے خلاصے سے مقامی طور پر بنائے جاتے ہیں، یہ لائیو AI API نہیں ہے۔',
+    aiPreviewNotice: 'پیش نظارہ موڈ: جوابات سبق کے خلاصے سے مقامی طور پر بنائے جاتے ہیں۔ اصل AI جوابات کے لیے نیچے اپنی مفت Gemini API key شامل کریں۔',
     fastGraderSub: 'کام یہیں چیک کریں، فیڈبیک لکھیں اور اگلے کام پر جائیں۔',
     studentAssignSub: 'اپنا جمع کرایا گیا کام، استاد کا فیڈبیک دیکھیں اور باقی کام جمع کرائیں۔',
     submitWork: 'کام جمع کرائیں',
@@ -6705,8 +6903,8 @@ window.PRISM_I18N = {
     modCertificatesDesc: 'اسکین ایبل QR کوڈ لائیو عوامی تصدیقی صفحے کے لنک کے ساتھ (ڈیمو میں نمونہ آئی ڈی)۔',
     modGamification: 'تسلسل، XP اور لیڈر بورڈ',
     modGamificationDesc: 'سیکھنے والوں کا جوش برقرار رکھنے کے لیے۔',
-    modAiTutor: 'AI ٹیوٹر (پیش نظارہ)',
-    modAiTutorDesc: 'مقامی ڈیمو سوال و جواب (لائیو AI API منسلک نہیں)۔',
+    modAiTutor: 'AI ٹیوٹر',
+    modAiTutorDesc: 'آپ کی اپنی مفت Gemini API key سے اصل AI جوابات (key صرف اسی براؤزر میں رہتی ہے)؛ key کے بغیر مقامی پیش نظارہ۔',
     localSaveNote: 'تمام تبدیلیاں ہر موڈ کے لیے الگ براؤزر (localStorage) میں محفوظ رہتی ہیں۔',
     sampleDataNote: 'نمونہ کورسز اور افراد کے نام انگریزی میں ہیں۔',
     backendMock: 'موک موڈ',
@@ -6882,7 +7080,7 @@ window.PRISM_I18N = {
     qaBodyTooLong: 'متن بہت لمبا ہے (زیادہ سے زیادہ 2000 حروف)۔',
     loadingQa: 'سوالات لوڈ ہو رہے ہیں…',
     qaLoadError: 'سوالات لوڈ نہیں ہو سکے۔ یقینی بنائیں کہ supabase/lesson_qa.sql لاگو ہو چکا ہے۔',
-    resourcesNotice: 'اس سبق کے لیے اساتذہ کے شیئر کردہ وسائل کے لنک۔ فائل اپ لوڈ بعد میں آئے گا — فی الحال لنک۔',
+    resourcesNotice: 'اس سبق کے لیے اساتذہ کے شیئر کردہ وسائل کے لنک اور فائلیں۔',
     addResourceBtn: '+ وسیلہ لنک شامل کریں',
     resourceTitleField: 'وسیلے کا عنوان',
     resourceUrlField: 'https:// لنک',
@@ -7025,6 +7223,32 @@ window.PRISM_I18N = {
     modTimetableDesc: 'عملہ ہفتہ وار کلاس شیڈول شائع کرتا ہے؛ ہر رکن آج کا دن نمایاں دیکھتا ہے۔',
     daySunday: 'اتوار', dayMonday: 'پیر', dayTuesday: 'منگل', dayWednesday: 'بدھ',
     dayThursday: 'جمعرات', dayFriday: 'جمعہ', daySaturday: 'ہفتہ',
+    aiLiveNotice: 'آپ کی اپنی API key سے Google Gemini کے اصل AI جوابات۔ آپ کی key صرف اسی براؤزر میں رہتی ہے — Prism یا Supabase کو کبھی نہیں بھیجی جاتی۔',
+    aiKeyTitle: 'آپ کی Gemini API key (مفت)',
+    aiKeyField: 'Gemini API key یہاں لگائیں',
+    aiKeySave: 'Key محفوظ کریں',
+    aiKeyClear: 'Key ہٹائیں',
+    aiKeySaved: 'Key اس براؤزر میں محفوظ ہو گئی',
+    aiKeyCleared: 'Key اس براؤزر سے ہٹا دی گئی',
+    aiKeyInvalid: 'یہ درست API key نہیں لگتی۔',
+    aiKeyGetFree: 'Google AI Studio سے مفت key لیں',
+    aiKeyPrivacy: 'صرف اسی براؤزر میں محفوظ (localStorage)۔ سوال پوچھنے پر صرف Google کو بھیجی جاتی ہے۔ کسی بھی وقت ہٹا سکتے ہیں۔',
+    aiThinking: 'سوچ رہا ہے…',
+    aiErrorInvalidKey: 'Gemini نے آپ کی API key قبول نہیں کی۔ Key چیک کر کے دوبارہ کوشش کریں۔',
+    aiErrorRateLimit: 'Gemini کی مفت حد فی الحال ختم ہو گئی ہے۔ تھوڑا انتظار کر کے دوبارہ کوشش کریں۔',
+    aiErrorNetwork: 'Gemini تک رسائی نہیں ہو سکی۔ انٹرنیٹ چیک کر کے دوبارہ کوشش کریں۔',
+    aiErrorGeneric: 'Gemini فی الحال جواب نہیں دے سکا۔ دوبارہ کوشش کریں۔',
+    whatsappShare: 'WhatsApp پر شیئر کریں',
+    whatsappFeeReminder: 'WhatsApp یاد دہانی',
+    feeReminderText: 'السلام علیکم {student}، یہ {org} کی طرف سے فیس کی یاد دہانی ہے: {item} — {amount} باقی ہے۔ براہ کرم ادائیگی کر کے Prism میں رسید جمع کرا دیں۔ جزاک اللہ!',
+    uploadFileBtn: 'فائل اپ لوڈ کریں',
+    uploadTitleField: 'فائل کا عنوان (اختیاری)',
+    fileTooLarge: 'فائل بہت بڑی ہے (زیادہ سے زیادہ 10 MB)۔',
+    fileTypeNotAllowed: 'اس قسم کی فائل کی اجازت نہیں ہے۔',
+    fileUploaded: 'فائل اپ لوڈ ہو گئی',
+    fileUploading: 'اپ لوڈ ہو رہا ہے…',
+    storageNotReady: 'فائل اسٹوریج ابھی تیار نہیں ہے۔ ایڈمن سے کہیں کہ Supabase میں supabase/storage_resources.sql چلائے۔',
+    chooseFileFirst: 'پہلے فائل منتخب کریں۔',
   },
 };
 
@@ -7591,6 +7815,7 @@ window.PRISM_MODE_DATA = {
   const BULK_INVITE_MAX = 200;
   const bulkInvite = { text: '', role: 'student', running: false, done: 0, total: 0, results: null, skipped: 0 };
   let playTimer = null;
+  let aiBusy = false; // Gemini request in flight (prevents double-send)
   let cmdIndex = 0;
 
   /* Live Supabase session state (used only when DB.isSupabaseMode() is true) */
@@ -8274,6 +8499,62 @@ window.PRISM_MODE_DATA = {
 
   /* ---------------- VIEWS ---------------- */
 
+
+  /* WhatsApp share (no API): wa.me link opens WhatsApp's share picker with
+     prefilled text. No phone numbers are stored or needed. */
+  function waShareUrl(text) {
+    return `https://wa.me/?text=${encodeURIComponent(String(text || ''))}`;
+  }
+
+  function feeReminderUrl(student, item, amountText) {
+    const text = t('feeReminderText')
+      .replace('{student}', student).replace('{org}', orgDisplayName())
+      .replace('{item}', item).replace('{amount}', amountText);
+    return waShareUrl(text);
+  }
+
+  function orgDisplayName() {
+    if (isLiveAuthed() && activeOrg()) return activeOrg().name;
+    const mc = modeCfg();
+    return state.lang === 'ur' ? mc.urduOrg : mc.orgName;
+  }
+
+  function formatFileSize(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  /* AI Tutor key settings (bring-your-own Gemini key, browser-only storage).
+     Rendered in the AI tab for every user and in Modules & Setup. */
+  function renderAiKeySettings() {
+    const saved = DB.hasGeminiKey();
+    const masked = saved ? `••••${DB.getGeminiKey().slice(-4)}` : '';
+    return `<div class="stack" style="gap:6px;padding:10px 12px;border:1px solid var(--border);border-radius:8px">
+      <strong class="small">${esc(t('aiKeyTitle'))}</strong>
+      ${saved ? `<div class="small"><span class="tag tag-success">${esc(t('aiKeySaved'))}</span> <span class="mono muted" dir="ltr">${esc(masked)}</span></div>` : ''}
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <input id="ai-key-input" class="input mono" type="password" autocomplete="off" dir="ltr"
+          placeholder="${esc(t('aiKeyField'))}" aria-label="${esc(t('aiKeyField'))}" style="flex:1;min-width:180px" />
+        <button type="button" class="btn btn-primary btn-sm" data-ai-key-save>${esc(t('aiKeySave'))}</button>
+        ${saved ? `<button type="button" class="btn btn-danger btn-sm" data-ai-key-clear>${esc(t('aiKeyClear'))}</button>` : ''}
+      </div>
+      <div class="small muted">${esc(t('aiKeyPrivacy'))}
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">${esc(t('aiKeyGetFree'))}</a>
+      </div>
+    </div>`;
+  }
+
+  function aiErrorText(err) {
+    const code = err && err.message;
+    if (code === 'GEMINI_KEY_INVALID') return t('aiErrorInvalidKey');
+    if (code === 'GEMINI_RATE_LIMIT') return t('aiErrorRateLimit');
+    if (code === 'GEMINI_NETWORK') return t('aiErrorNetwork');
+    return t('aiErrorGeneric');
+  }
+
   function renderAnnouncements() {
     const liveMode = isLiveAuthed() && activeOrg();
     const raw = liveMode ? (live.slice.announcements || []) : (ms().data.announcements || []);
@@ -8305,7 +8586,10 @@ window.PRISM_MODE_DATA = {
             <strong style="font-size:13.5px">${esc(a.title)}</strong>
             ${a.pinned ? `<span class="tag tag-amber">${esc(t('pinnedTag'))}</span>` : ''}
           </div>
-          ${canDel ? `<button type="button" class="btn btn-danger btn-sm" data-delete-announcement="${esc(a.id)}">${esc(t('deleteAnnouncement'))}</button>` : ''}
+          <span class="row" style="gap:6px;flex-wrap:wrap">
+            <a class="btn btn-secondary btn-sm" href="${esc(waShareUrl(`📢 ${a.title}${a.body ? `\n${a.body}` : ''}\n— ${orgDisplayName()}`))}" target="_blank" rel="noopener noreferrer">${esc(t('whatsappShare'))}</a>
+            ${canDel ? `<button type="button" class="btn btn-danger btn-sm" data-delete-announcement="${esc(a.id)}">${esc(t('deleteAnnouncement'))}</button>` : ''}
+          </span>
         </div>
         ${a.body ? `<p style="margin:4px 0 0;font-size:13px;color:var(--text-secondary)">${esc(a.body)}</p>` : ''}
         <div class="small muted" style="margin-top:4px">${esc(authorName)} · <bdi dir="ltr">${esc(when)}</bdi></div>
@@ -8802,10 +9086,14 @@ window.PRISM_MODE_DATA = {
     if (liveResourcesMode) ensureLessonResources(lesson.id);
     const resourceList = liveResourcesMode
       ? (live.lessonResources[lesson.id] || []).map((r) => ({
-          id: r.id, title: r.title, url: r.url, type: r.resource_type || DB.detectResourceType(r.url),
+          id: r.id, title: r.title, url: r.url || '', storagePath: r.storage_path || '',
+          fileName: r.file_name || '', fileSize: r.file_size,
+          type: r.resource_type || DB.detectResourceType(r.url || r.file_name || ''),
         }))
       : normalizeMockResources(lesson).map((r) => ({
-          id: r.id, title: r.title, url: r.url || '', type: r.resource_type || DB.detectResourceType(r.url || r.title),
+          id: r.id, title: r.title, url: r.url || '', storagePath: r.storage_path || '',
+          fileName: r.file_name || '', fileSize: r.file_size,
+          type: r.resource_type || DB.detectResourceType(r.url || r.title),
         }));
     const myMockName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
     const qaIsMine = (item) => liveQaMode
@@ -8843,8 +9131,10 @@ window.PRISM_MODE_DATA = {
         </div>`;
       }
       if (state.playerTab === 'ai') {
+        const aiHasKey = DB.hasGeminiKey();
         return `<div class="stack">
-          <div class="preview-notice">${esc(t('aiPreviewNotice'))}</div>
+          <div class="preview-notice">${esc(t(aiHasKey ? 'aiLiveNotice' : 'aiPreviewNotice'))}</div>
+          ${renderAiKeySettings()}
           <div class="stack" style="gap:8px;max-height:220px;overflow-y:auto">
             ${aiMsgs.map((msg) => `<div style="padding:10px 12px;border-radius:10px;background:${msg.role === 'ai' ? 'var(--primary-soft)' : 'var(--bg-subtle)'};font-size:13px">
               <strong class="small" style="display:block;margin-bottom:2px">${msg.role === 'ai' ? esc(t('aiTutor')) : 'You'}</strong>
@@ -8852,8 +9142,8 @@ window.PRISM_MODE_DATA = {
             </div>`).join('')}
           </div>
           <form id="ai-form" class="row" style="gap:8px">
-            <input id="ai-input" class="input" placeholder="${esc(t('askPlaceholder'))}" />
-            <button type="submit" class="btn btn-primary btn-sm">${esc(t('askBtn'))}</button>
+            <input id="ai-input" class="input" placeholder="${esc(t('askPlaceholder'))}" ${aiBusy ? 'disabled' : ''} />
+            <button type="submit" class="btn btn-primary btn-sm" ${aiBusy ? 'disabled' : ''}>${esc(aiBusy ? t('aiThinking') : t('askBtn'))}</button>
           </form>
           <div class="row" style="flex-wrap:wrap;gap:6px">
             <button type="button" class="btn btn-secondary btn-sm" data-ai-prompt="Summarize this lesson">${esc(t('summarize'))}</button>
@@ -8965,13 +9255,20 @@ window.PRISM_MODE_DATA = {
           <input id="resource-title" class="input" maxlength="180" placeholder="${esc(t('resourceTitleField'))}" />
           <input id="resource-url" class="input" type="url" maxlength="2048" placeholder="${esc(t('resourceUrlField'))}" dir="ltr" />
           <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-end">${esc(t('addResourceBtn'))}</button>
+        </form>
+        <form id="resource-upload-form" class="stack">
+          <input id="resource-file-title" class="input" maxlength="180" placeholder="${esc(t('uploadTitleField'))}" />
+          <input id="resource-file" class="input" type="file"
+            accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.svg,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,.rtf,.odt,.zip,.mp3,.mp4,.webm,.mov,.m4v" />
+          <button type="submit" class="btn btn-secondary btn-sm" style="align-self:flex-end">${esc(t('uploadFileBtn'))} (max 10 MB)</button>
         </form>` : ''}
         ${resError ? `<div class="preview-notice">${esc(t('resourcesLoadError'))}</div>` : ''}
         ${resLoading ? `<div class="small muted">${esc(t('loadingResources'))}</div>`
           : resourceList.length ? resourceList.map((r) => `<div class="row-between" style="flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:8px">
-          <span style="font-size:13px;font-weight:500">${esc(r.title)} <span class="tag">${esc(typeLabel(r.type))}</span></span>
+          <span style="font-size:13px;font-weight:500">${esc(r.title)} <span class="tag">${esc(typeLabel(r.type))}</span>${r.fileSize ? ` <span class="small muted mono" dir="ltr">${esc(formatFileSize(r.fileSize))}</span>` : ''}</span>
           <span class="row" style="gap:6px">
-            ${r.url && /^https:\/\//i.test(r.url) ? `<a class="btn btn-secondary btn-sm" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(t('openResource'))}</a>`
+            ${r.storagePath ? `<button type="button" class="btn btn-secondary btn-sm" data-open-file="${esc(r.storagePath)}">${esc(t('openResource'))}</button>`
+              : r.url && /^https:\/\//i.test(r.url) ? `<a class="btn btn-secondary btn-sm" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(t('openResource'))}</a>`
               : `<button type="button" class="btn btn-secondary btn-sm" data-toast="Saved demo file: ${esc(r.title)}">${esc(t('saveOffline'))}</button>`}
             ${can.manageResources() ? `<button type="button" class="btn btn-danger btn-sm" data-delete-resource="${esc(r.id)}">${esc(t('deleteResource'))}</button>` : ''}
           </span>
@@ -9710,7 +10007,7 @@ window.PRISM_MODE_DATA = {
                   <td class="mono"><bdi dir="ltr">${esc(DB.formatMoney(f.amount_minor, f.currency, state.lang))}</bdi></td>
                   <td><span class="tag ${f.status === 'paid' ? 'tag-success' : 'tag-amber'}">${esc(f.status === 'paid' ? t('paid') : t('pending'))}</span></td>
                   <td>${isAdmin
-                    ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-live-fee="${esc(f.id)}:${f.status === 'paid' ? 'pending' : 'paid'}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
+                    ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-live-fee="${esc(f.id)}:${f.status === 'paid' ? 'pending' : 'paid'}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' ? ` <a class="btn btn-secondary btn-sm" href="${esc(feeReminderUrl(memberMap[f.user_id] || '', f.item_label, DB.formatMoney(f.amount_minor, f.currency, state.lang)))}" target="_blank" rel="noopener noreferrer">${esc(t('whatsappFeeReminder'))}</a>` : ''}${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
                     : (f.status === 'pending'
                       ? `<button type="button" class="btn btn-sm btn-primary" data-submit-receipt="live:${esc(f.id)}">${esc(feeReceiptSubmitted(f) ? t('updateReceipt') : t('submitReceipt'))}</button>`
                       : `<span class="small muted">${esc(t('readOnly'))}</span>`)}</td>
@@ -9750,7 +10047,7 @@ window.PRISM_MODE_DATA = {
                 <td class="mono"><bdi dir="ltr">${esc(DB.formatMoney(f.amount * 100, currency, state.lang))}</bdi></td>
                 <td><span class="tag ${f.status === 'paid' ? 'tag-success' : 'tag-amber'}">${esc(f.status === 'paid' ? t('paid') : t('pending'))}</span></td>
                 <td>${isAdmin
-                  ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-toggle-fee="${f.id}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
+                  ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-toggle-fee="${f.id}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' ? ` <a class="btn btn-secondary btn-sm" href="${esc(feeReminderUrl(f.student, f.item, DB.formatMoney(f.amount * 100, currency, state.lang)))}" target="_blank" rel="noopener noreferrer">${esc(t('whatsappFeeReminder'))}</a>` : ''}${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
                   : (f.isMine && f.status === 'pending'
                     ? `<button type="button" class="btn btn-sm btn-primary" data-submit-receipt="mock:${esc(f.id)}">${esc(feeReceiptSubmitted(f) ? t('updateReceipt') : t('submitReceipt'))}</button>`
                     : `<span class="small muted">${esc(t('readOnly'))}</span>`)}</td>
@@ -10391,6 +10688,10 @@ window.PRISM_MODE_DATA = {
           <div class="small muted">${isLiveAuthed() ? esc(t('liveSliceBadge')) : `${esc(t('localSaveNote'))} ${esc(t('sampleDataNote'))}`} (<strong>${esc(isLiveAuthed() && activeOrg() ? activeOrg().name : (state.lang === 'ur' ? mc.urduOrg : mc.orgName))}</strong>)</div>
         </div>
       </div>
+      <section class="card card-pad stack" style="margin-top:16px">
+        <h2 style="margin:0;font-size:16px">${esc(t('aiTutor'))}</h2>
+        ${renderAiKeySettings()}
+      </section>
       ${renderMembersSection()}
     `;
   }
@@ -10797,6 +11098,24 @@ window.PRISM_MODE_DATA = {
       return;
     }
 
+    if (e.target.closest('[data-ai-key-save]')) {
+      const inp = document.getElementById('ai-key-input');
+      try {
+        DB.setGeminiKey(inp ? inp.value : '');
+        showToast(t('aiKeySaved'));
+      } catch (err) {
+        showToast(t('aiKeyInvalid'));
+      }
+      renderMain();
+      return;
+    }
+    if (e.target.closest('[data-ai-key-clear]')) {
+      DB.clearGeminiKey();
+      showToast(t('aiKeyCleared'));
+      renderMain();
+      return;
+    }
+
     const aiPromptBtn = e.target.closest('[data-ai-prompt]');
     if (aiPromptBtn) { pushAiReply(aiPromptBtn.dataset.aiPrompt); return; }
 
@@ -11096,6 +11415,17 @@ window.PRISM_MODE_DATA = {
       return;
     }
 
+    const openFileBtn = e.target.closest('[data-open-file]');
+    if (openFileBtn) {
+      try {
+        const signedUrl = await DB.getLessonFileUrl(openFileBtn.dataset.openFile);
+        if (signedUrl) window.open(signedUrl, '_blank', 'noopener');
+      } catch (err) {
+        showToast(err.message === 'STORAGE_BUCKET_MISSING' ? t('storageNotReady') : err.message);
+      }
+      return;
+    }
+
     const deleteResourceBtn = e.target.closest('[data-delete-resource]');
     if (deleteResourceBtn && can.manageResources()) {
       const resourceId = deleteResourceBtn.dataset.deleteResource;
@@ -11104,7 +11434,8 @@ window.PRISM_MODE_DATA = {
       if (!window.confirm(t('confirmDeleteResource'))) return;
       try {
         if (isLiveAuthed() && activeOrg()) {
-          await DB.deleteLessonResource(resourceId);
+          const existing = (live.lessonResources[lesson.id] || []).find((r) => r.id === resourceId);
+          await DB.deleteLessonResource(resourceId, existing && existing.storage_path);
           live.lessonResources[lesson.id] = (live.lessonResources[lesson.id] || []).filter((r) => r.id !== resourceId);
           showToast(t('resourceDeleted'));
           renderMain();
@@ -11456,18 +11787,44 @@ window.PRISM_MODE_DATA = {
     }
   });
 
-  function pushAiReply(promptText) {
+  async function pushAiReply(promptText) {
     const m = ms();
-    const lesson = getActiveLesson(getActiveCourse());
-    if (!lesson) return;
-    if (!m.aiMessages[lesson.id]) m.aiMessages[lesson.id] = [{ role: 'ai', text: `Preview tutor ready for "${lesson.title}".` }];
+    const course = getActiveCourse();
+    const lesson = getActiveLesson(course);
+    if (!lesson || aiBusy) return;
+    if (!m.aiMessages[lesson.id]) m.aiMessages[lesson.id] = [{ role: 'ai', text: `Tutor ready for "${lesson.title}".` }];
+    const history = m.aiMessages[lesson.id].slice(-6);
     m.aiMessages[lesson.id].push({ role: 'user', text: promptText });
-    const reply = promptText.toLowerCase().includes('quiz')
-      ? `[Mock preview] ${lesson.checkpoint ? lesson.checkpoint.question : 'Write one key takeaway.'}`
-      : `[Mock preview] ${lesson.summary}`;
-    m.aiMessages[lesson.id].push({ role: 'ai', text: reply });
     state.playerTab = 'ai';
-    renderMain(); saveState();
+    if (!DB.hasGeminiKey()) {
+      // No key: honest local preview from the lesson summary.
+      const reply = promptText.toLowerCase().includes('quiz')
+        ? `[Preview] ${lesson.checkpoint ? lesson.checkpoint.question : 'Write one key takeaway.'}`
+        : `[Preview] ${lesson.summary}`;
+      m.aiMessages[lesson.id].push({ role: 'ai', text: reply });
+      renderMain(); saveState();
+      return;
+    }
+    aiBusy = true;
+    m.aiMessages[lesson.id].push({ role: 'ai', text: t('aiThinking') });
+    renderMain();
+    try {
+      const reply = await DB.askGeminiTutor({
+        courseTitle: course ? course.title : '',
+        lessonTitle: lesson.title,
+        lessonSummary: lesson.summary,
+        question: promptText,
+        history,
+        lang: state.lang,
+      });
+      m.aiMessages[lesson.id][m.aiMessages[lesson.id].length - 1] = { role: 'ai', text: reply };
+    } catch (err) {
+      m.aiMessages[lesson.id][m.aiMessages[lesson.id].length - 1] = { role: 'ai', text: aiErrorText(err) };
+      showToast(aiErrorText(err));
+    } finally {
+      aiBusy = false;
+      renderMain(); saveState();
+    }
   }
 
   document.addEventListener('submit', async (e) => {
@@ -11879,6 +12236,47 @@ window.PRISM_MODE_DATA = {
       });
       e.target.reset();
       showToast(t('resourceAdded')); renderMain(); saveState(); return;
+    }
+
+    if (e.target.id === 'resource-upload-form') {
+      if (!can.manageResources()) return;
+      const fileInput = document.getElementById('resource-file');
+      const file = fileInput && fileInput.files && fileInput.files[0];
+      const title = document.getElementById('resource-file-title').value.trim();
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      if (!file) { showToast(t('chooseFileFirst')); return; }
+      if (Number(file.size) > 10 * 1024 * 1024) { showToast(t('fileTooLarge')); return; }
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          showToast(t('fileUploading'));
+          const created = await DB.uploadLessonFile({
+            orgId: activeOrg().id, lessonId: lesson.id, file, title,
+          });
+          live.lessonResources[lesson.id] = live.lessonResources[lesson.id] || [];
+          if (!live.lessonResources[lesson.id].find((r) => r.id === created.id)) {
+            live.lessonResources[lesson.id].unshift(created);
+          }
+          delete live.lessonResourcesError[lesson.id];
+          e.target.reset();
+          showToast(t('fileUploaded'));
+          renderMain();
+        } catch (err) {
+          showToast(err.message === 'FILE_TOO_LARGE' ? t('fileTooLarge')
+            : err.message === 'FILE_TYPE_NOT_ALLOWED' ? t('fileTypeNotAllowed')
+            : err.message === 'STORAGE_BUCKET_MISSING' ? t('storageNotReady')
+            : err.message);
+        }
+        return;
+      }
+      // Mock: simulate the upload locally (file itself is not stored).
+      normalizeMockResources(lesson).unshift({
+        id: `res-${Date.now()}`, title: title || file.name, url: '',
+        file_name: file.name, file_size: file.size,
+        resource_type: DB.detectResourceType(file.name),
+      });
+      e.target.reset();
+      showToast(t('fileUploaded')); renderMain(); saveState(); return;
     }
 
     if (e.target.id === 'quiz-form') {

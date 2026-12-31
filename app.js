@@ -70,6 +70,7 @@
   const BULK_INVITE_MAX = 200;
   const bulkInvite = { text: '', role: 'student', running: false, done: 0, total: 0, results: null, skipped: 0 };
   let playTimer = null;
+  let aiBusy = false; // Gemini request in flight (prevents double-send)
   let cmdIndex = 0;
 
   /* Live Supabase session state (used only when DB.isSupabaseMode() is true) */
@@ -753,6 +754,62 @@
 
   /* ---------------- VIEWS ---------------- */
 
+
+  /* WhatsApp share (no API): wa.me link opens WhatsApp's share picker with
+     prefilled text. No phone numbers are stored or needed. */
+  function waShareUrl(text) {
+    return `https://wa.me/?text=${encodeURIComponent(String(text || ''))}`;
+  }
+
+  function feeReminderUrl(student, item, amountText) {
+    const text = t('feeReminderText')
+      .replace('{student}', student).replace('{org}', orgDisplayName())
+      .replace('{item}', item).replace('{amount}', amountText);
+    return waShareUrl(text);
+  }
+
+  function orgDisplayName() {
+    if (isLiveAuthed() && activeOrg()) return activeOrg().name;
+    const mc = modeCfg();
+    return state.lang === 'ur' ? mc.urduOrg : mc.orgName;
+  }
+
+  function formatFileSize(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  /* AI Tutor key settings (bring-your-own Gemini key, browser-only storage).
+     Rendered in the AI tab for every user and in Modules & Setup. */
+  function renderAiKeySettings() {
+    const saved = DB.hasGeminiKey();
+    const masked = saved ? `••••${DB.getGeminiKey().slice(-4)}` : '';
+    return `<div class="stack" style="gap:6px;padding:10px 12px;border:1px solid var(--border);border-radius:8px">
+      <strong class="small">${esc(t('aiKeyTitle'))}</strong>
+      ${saved ? `<div class="small"><span class="tag tag-success">${esc(t('aiKeySaved'))}</span> <span class="mono muted" dir="ltr">${esc(masked)}</span></div>` : ''}
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <input id="ai-key-input" class="input mono" type="password" autocomplete="off" dir="ltr"
+          placeholder="${esc(t('aiKeyField'))}" aria-label="${esc(t('aiKeyField'))}" style="flex:1;min-width:180px" />
+        <button type="button" class="btn btn-primary btn-sm" data-ai-key-save>${esc(t('aiKeySave'))}</button>
+        ${saved ? `<button type="button" class="btn btn-danger btn-sm" data-ai-key-clear>${esc(t('aiKeyClear'))}</button>` : ''}
+      </div>
+      <div class="small muted">${esc(t('aiKeyPrivacy'))}
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">${esc(t('aiKeyGetFree'))}</a>
+      </div>
+    </div>`;
+  }
+
+  function aiErrorText(err) {
+    const code = err && err.message;
+    if (code === 'GEMINI_KEY_INVALID') return t('aiErrorInvalidKey');
+    if (code === 'GEMINI_RATE_LIMIT') return t('aiErrorRateLimit');
+    if (code === 'GEMINI_NETWORK') return t('aiErrorNetwork');
+    return t('aiErrorGeneric');
+  }
+
   function renderAnnouncements() {
     const liveMode = isLiveAuthed() && activeOrg();
     const raw = liveMode ? (live.slice.announcements || []) : (ms().data.announcements || []);
@@ -784,7 +841,10 @@
             <strong style="font-size:13.5px">${esc(a.title)}</strong>
             ${a.pinned ? `<span class="tag tag-amber">${esc(t('pinnedTag'))}</span>` : ''}
           </div>
-          ${canDel ? `<button type="button" class="btn btn-danger btn-sm" data-delete-announcement="${esc(a.id)}">${esc(t('deleteAnnouncement'))}</button>` : ''}
+          <span class="row" style="gap:6px;flex-wrap:wrap">
+            <a class="btn btn-secondary btn-sm" href="${esc(waShareUrl(`📢 ${a.title}${a.body ? `\n${a.body}` : ''}\n— ${orgDisplayName()}`))}" target="_blank" rel="noopener noreferrer">${esc(t('whatsappShare'))}</a>
+            ${canDel ? `<button type="button" class="btn btn-danger btn-sm" data-delete-announcement="${esc(a.id)}">${esc(t('deleteAnnouncement'))}</button>` : ''}
+          </span>
         </div>
         ${a.body ? `<p style="margin:4px 0 0;font-size:13px;color:var(--text-secondary)">${esc(a.body)}</p>` : ''}
         <div class="small muted" style="margin-top:4px">${esc(authorName)} · <bdi dir="ltr">${esc(when)}</bdi></div>
@@ -1281,10 +1341,14 @@
     if (liveResourcesMode) ensureLessonResources(lesson.id);
     const resourceList = liveResourcesMode
       ? (live.lessonResources[lesson.id] || []).map((r) => ({
-          id: r.id, title: r.title, url: r.url, type: r.resource_type || DB.detectResourceType(r.url),
+          id: r.id, title: r.title, url: r.url || '', storagePath: r.storage_path || '',
+          fileName: r.file_name || '', fileSize: r.file_size,
+          type: r.resource_type || DB.detectResourceType(r.url || r.file_name || ''),
         }))
       : normalizeMockResources(lesson).map((r) => ({
-          id: r.id, title: r.title, url: r.url || '', type: r.resource_type || DB.detectResourceType(r.url || r.title),
+          id: r.id, title: r.title, url: r.url || '', storagePath: r.storage_path || '',
+          fileName: r.file_name || '', fileSize: r.file_size,
+          type: r.resource_type || DB.detectResourceType(r.url || r.title),
         }));
     const myMockName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
     const qaIsMine = (item) => liveQaMode
@@ -1322,8 +1386,10 @@
         </div>`;
       }
       if (state.playerTab === 'ai') {
+        const aiHasKey = DB.hasGeminiKey();
         return `<div class="stack">
-          <div class="preview-notice">${esc(t('aiPreviewNotice'))}</div>
+          <div class="preview-notice">${esc(t(aiHasKey ? 'aiLiveNotice' : 'aiPreviewNotice'))}</div>
+          ${renderAiKeySettings()}
           <div class="stack" style="gap:8px;max-height:220px;overflow-y:auto">
             ${aiMsgs.map((msg) => `<div style="padding:10px 12px;border-radius:10px;background:${msg.role === 'ai' ? 'var(--primary-soft)' : 'var(--bg-subtle)'};font-size:13px">
               <strong class="small" style="display:block;margin-bottom:2px">${msg.role === 'ai' ? esc(t('aiTutor')) : 'You'}</strong>
@@ -1331,8 +1397,8 @@
             </div>`).join('')}
           </div>
           <form id="ai-form" class="row" style="gap:8px">
-            <input id="ai-input" class="input" placeholder="${esc(t('askPlaceholder'))}" />
-            <button type="submit" class="btn btn-primary btn-sm">${esc(t('askBtn'))}</button>
+            <input id="ai-input" class="input" placeholder="${esc(t('askPlaceholder'))}" ${aiBusy ? 'disabled' : ''} />
+            <button type="submit" class="btn btn-primary btn-sm" ${aiBusy ? 'disabled' : ''}>${esc(aiBusy ? t('aiThinking') : t('askBtn'))}</button>
           </form>
           <div class="row" style="flex-wrap:wrap;gap:6px">
             <button type="button" class="btn btn-secondary btn-sm" data-ai-prompt="Summarize this lesson">${esc(t('summarize'))}</button>
@@ -1444,13 +1510,20 @@
           <input id="resource-title" class="input" maxlength="180" placeholder="${esc(t('resourceTitleField'))}" />
           <input id="resource-url" class="input" type="url" maxlength="2048" placeholder="${esc(t('resourceUrlField'))}" dir="ltr" />
           <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-end">${esc(t('addResourceBtn'))}</button>
+        </form>
+        <form id="resource-upload-form" class="stack">
+          <input id="resource-file-title" class="input" maxlength="180" placeholder="${esc(t('uploadTitleField'))}" />
+          <input id="resource-file" class="input" type="file"
+            accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.svg,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,.rtf,.odt,.zip,.mp3,.mp4,.webm,.mov,.m4v" />
+          <button type="submit" class="btn btn-secondary btn-sm" style="align-self:flex-end">${esc(t('uploadFileBtn'))} (max 10 MB)</button>
         </form>` : ''}
         ${resError ? `<div class="preview-notice">${esc(t('resourcesLoadError'))}</div>` : ''}
         ${resLoading ? `<div class="small muted">${esc(t('loadingResources'))}</div>`
           : resourceList.length ? resourceList.map((r) => `<div class="row-between" style="flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:8px">
-          <span style="font-size:13px;font-weight:500">${esc(r.title)} <span class="tag">${esc(typeLabel(r.type))}</span></span>
+          <span style="font-size:13px;font-weight:500">${esc(r.title)} <span class="tag">${esc(typeLabel(r.type))}</span>${r.fileSize ? ` <span class="small muted mono" dir="ltr">${esc(formatFileSize(r.fileSize))}</span>` : ''}</span>
           <span class="row" style="gap:6px">
-            ${r.url && /^https:\/\//i.test(r.url) ? `<a class="btn btn-secondary btn-sm" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(t('openResource'))}</a>`
+            ${r.storagePath ? `<button type="button" class="btn btn-secondary btn-sm" data-open-file="${esc(r.storagePath)}">${esc(t('openResource'))}</button>`
+              : r.url && /^https:\/\//i.test(r.url) ? `<a class="btn btn-secondary btn-sm" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(t('openResource'))}</a>`
               : `<button type="button" class="btn btn-secondary btn-sm" data-toast="Saved demo file: ${esc(r.title)}">${esc(t('saveOffline'))}</button>`}
             ${can.manageResources() ? `<button type="button" class="btn btn-danger btn-sm" data-delete-resource="${esc(r.id)}">${esc(t('deleteResource'))}</button>` : ''}
           </span>
@@ -2189,7 +2262,7 @@
                   <td class="mono"><bdi dir="ltr">${esc(DB.formatMoney(f.amount_minor, f.currency, state.lang))}</bdi></td>
                   <td><span class="tag ${f.status === 'paid' ? 'tag-success' : 'tag-amber'}">${esc(f.status === 'paid' ? t('paid') : t('pending'))}</span></td>
                   <td>${isAdmin
-                    ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-live-fee="${esc(f.id)}:${f.status === 'paid' ? 'pending' : 'paid'}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
+                    ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-live-fee="${esc(f.id)}:${f.status === 'paid' ? 'pending' : 'paid'}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' ? ` <a class="btn btn-secondary btn-sm" href="${esc(feeReminderUrl(memberMap[f.user_id] || '', f.item_label, DB.formatMoney(f.amount_minor, f.currency, state.lang)))}" target="_blank" rel="noopener noreferrer">${esc(t('whatsappFeeReminder'))}</a>` : ''}${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
                     : (f.status === 'pending'
                       ? `<button type="button" class="btn btn-sm btn-primary" data-submit-receipt="live:${esc(f.id)}">${esc(feeReceiptSubmitted(f) ? t('updateReceipt') : t('submitReceipt'))}</button>`
                       : `<span class="small muted">${esc(t('readOnly'))}</span>`)}</td>
@@ -2229,7 +2302,7 @@
                 <td class="mono"><bdi dir="ltr">${esc(DB.formatMoney(f.amount * 100, currency, state.lang))}</bdi></td>
                 <td><span class="tag ${f.status === 'paid' ? 'tag-success' : 'tag-amber'}">${esc(f.status === 'paid' ? t('paid') : t('pending'))}</span></td>
                 <td>${isAdmin
-                  ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-toggle-fee="${f.id}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
+                  ? `<button type="button" class="btn btn-sm ${f.status === 'paid' ? 'btn-secondary' : 'btn-primary'}" data-toggle-fee="${f.id}">${esc(f.status === 'paid' ? t('markPending') : t('verifyPaid'))}</button>${f.status !== 'paid' ? ` <a class="btn btn-secondary btn-sm" href="${esc(feeReminderUrl(f.student, f.item, DB.formatMoney(f.amount * 100, currency, state.lang)))}" target="_blank" rel="noopener noreferrer">${esc(t('whatsappFeeReminder'))}</a>` : ''}${f.status !== 'paid' && feeReceiptSubmitted(f) ? `<div class="small muted" style="margin-top:4px">${esc(t('awaitingVerification'))}</div>` : ''}`
                   : (f.isMine && f.status === 'pending'
                     ? `<button type="button" class="btn btn-sm btn-primary" data-submit-receipt="mock:${esc(f.id)}">${esc(feeReceiptSubmitted(f) ? t('updateReceipt') : t('submitReceipt'))}</button>`
                     : `<span class="small muted">${esc(t('readOnly'))}</span>`)}</td>
@@ -2870,6 +2943,10 @@
           <div class="small muted">${isLiveAuthed() ? esc(t('liveSliceBadge')) : `${esc(t('localSaveNote'))} ${esc(t('sampleDataNote'))}`} (<strong>${esc(isLiveAuthed() && activeOrg() ? activeOrg().name : (state.lang === 'ur' ? mc.urduOrg : mc.orgName))}</strong>)</div>
         </div>
       </div>
+      <section class="card card-pad stack" style="margin-top:16px">
+        <h2 style="margin:0;font-size:16px">${esc(t('aiTutor'))}</h2>
+        ${renderAiKeySettings()}
+      </section>
       ${renderMembersSection()}
     `;
   }
@@ -3276,6 +3353,24 @@
       return;
     }
 
+    if (e.target.closest('[data-ai-key-save]')) {
+      const inp = document.getElementById('ai-key-input');
+      try {
+        DB.setGeminiKey(inp ? inp.value : '');
+        showToast(t('aiKeySaved'));
+      } catch (err) {
+        showToast(t('aiKeyInvalid'));
+      }
+      renderMain();
+      return;
+    }
+    if (e.target.closest('[data-ai-key-clear]')) {
+      DB.clearGeminiKey();
+      showToast(t('aiKeyCleared'));
+      renderMain();
+      return;
+    }
+
     const aiPromptBtn = e.target.closest('[data-ai-prompt]');
     if (aiPromptBtn) { pushAiReply(aiPromptBtn.dataset.aiPrompt); return; }
 
@@ -3575,6 +3670,17 @@
       return;
     }
 
+    const openFileBtn = e.target.closest('[data-open-file]');
+    if (openFileBtn) {
+      try {
+        const signedUrl = await DB.getLessonFileUrl(openFileBtn.dataset.openFile);
+        if (signedUrl) window.open(signedUrl, '_blank', 'noopener');
+      } catch (err) {
+        showToast(err.message === 'STORAGE_BUCKET_MISSING' ? t('storageNotReady') : err.message);
+      }
+      return;
+    }
+
     const deleteResourceBtn = e.target.closest('[data-delete-resource]');
     if (deleteResourceBtn && can.manageResources()) {
       const resourceId = deleteResourceBtn.dataset.deleteResource;
@@ -3583,7 +3689,8 @@
       if (!window.confirm(t('confirmDeleteResource'))) return;
       try {
         if (isLiveAuthed() && activeOrg()) {
-          await DB.deleteLessonResource(resourceId);
+          const existing = (live.lessonResources[lesson.id] || []).find((r) => r.id === resourceId);
+          await DB.deleteLessonResource(resourceId, existing && existing.storage_path);
           live.lessonResources[lesson.id] = (live.lessonResources[lesson.id] || []).filter((r) => r.id !== resourceId);
           showToast(t('resourceDeleted'));
           renderMain();
@@ -3935,18 +4042,44 @@
     }
   });
 
-  function pushAiReply(promptText) {
+  async function pushAiReply(promptText) {
     const m = ms();
-    const lesson = getActiveLesson(getActiveCourse());
-    if (!lesson) return;
-    if (!m.aiMessages[lesson.id]) m.aiMessages[lesson.id] = [{ role: 'ai', text: `Preview tutor ready for "${lesson.title}".` }];
+    const course = getActiveCourse();
+    const lesson = getActiveLesson(course);
+    if (!lesson || aiBusy) return;
+    if (!m.aiMessages[lesson.id]) m.aiMessages[lesson.id] = [{ role: 'ai', text: `Tutor ready for "${lesson.title}".` }];
+    const history = m.aiMessages[lesson.id].slice(-6);
     m.aiMessages[lesson.id].push({ role: 'user', text: promptText });
-    const reply = promptText.toLowerCase().includes('quiz')
-      ? `[Mock preview] ${lesson.checkpoint ? lesson.checkpoint.question : 'Write one key takeaway.'}`
-      : `[Mock preview] ${lesson.summary}`;
-    m.aiMessages[lesson.id].push({ role: 'ai', text: reply });
     state.playerTab = 'ai';
-    renderMain(); saveState();
+    if (!DB.hasGeminiKey()) {
+      // No key: honest local preview from the lesson summary.
+      const reply = promptText.toLowerCase().includes('quiz')
+        ? `[Preview] ${lesson.checkpoint ? lesson.checkpoint.question : 'Write one key takeaway.'}`
+        : `[Preview] ${lesson.summary}`;
+      m.aiMessages[lesson.id].push({ role: 'ai', text: reply });
+      renderMain(); saveState();
+      return;
+    }
+    aiBusy = true;
+    m.aiMessages[lesson.id].push({ role: 'ai', text: t('aiThinking') });
+    renderMain();
+    try {
+      const reply = await DB.askGeminiTutor({
+        courseTitle: course ? course.title : '',
+        lessonTitle: lesson.title,
+        lessonSummary: lesson.summary,
+        question: promptText,
+        history,
+        lang: state.lang,
+      });
+      m.aiMessages[lesson.id][m.aiMessages[lesson.id].length - 1] = { role: 'ai', text: reply };
+    } catch (err) {
+      m.aiMessages[lesson.id][m.aiMessages[lesson.id].length - 1] = { role: 'ai', text: aiErrorText(err) };
+      showToast(aiErrorText(err));
+    } finally {
+      aiBusy = false;
+      renderMain(); saveState();
+    }
   }
 
   document.addEventListener('submit', async (e) => {
@@ -4358,6 +4491,47 @@
       });
       e.target.reset();
       showToast(t('resourceAdded')); renderMain(); saveState(); return;
+    }
+
+    if (e.target.id === 'resource-upload-form') {
+      if (!can.manageResources()) return;
+      const fileInput = document.getElementById('resource-file');
+      const file = fileInput && fileInput.files && fileInput.files[0];
+      const title = document.getElementById('resource-file-title').value.trim();
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      if (!file) { showToast(t('chooseFileFirst')); return; }
+      if (Number(file.size) > 10 * 1024 * 1024) { showToast(t('fileTooLarge')); return; }
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          showToast(t('fileUploading'));
+          const created = await DB.uploadLessonFile({
+            orgId: activeOrg().id, lessonId: lesson.id, file, title,
+          });
+          live.lessonResources[lesson.id] = live.lessonResources[lesson.id] || [];
+          if (!live.lessonResources[lesson.id].find((r) => r.id === created.id)) {
+            live.lessonResources[lesson.id].unshift(created);
+          }
+          delete live.lessonResourcesError[lesson.id];
+          e.target.reset();
+          showToast(t('fileUploaded'));
+          renderMain();
+        } catch (err) {
+          showToast(err.message === 'FILE_TOO_LARGE' ? t('fileTooLarge')
+            : err.message === 'FILE_TYPE_NOT_ALLOWED' ? t('fileTypeNotAllowed')
+            : err.message === 'STORAGE_BUCKET_MISSING' ? t('storageNotReady')
+            : err.message);
+        }
+        return;
+      }
+      // Mock: simulate the upload locally (file itself is not stored).
+      normalizeMockResources(lesson).unshift({
+        id: `res-${Date.now()}`, title: title || file.name, url: '',
+        file_name: file.name, file_size: file.size,
+        resource_type: DB.detectResourceType(file.name),
+      });
+      e.target.reset();
+      showToast(t('fileUploaded')); renderMain(); saveState(); return;
     }
 
     if (e.target.id === 'quiz-form') {
