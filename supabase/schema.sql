@@ -303,7 +303,29 @@ create table if not exists public.lesson_notes (
   updated_at timestamptz not null default timezone('utc', now())
 );
 
--- 2.18 Privacy / GDPR Requests (Export & Delete-my-data tracking)
+-- 2.18 Lesson Q&A (Focus Player Q&A tab; org members read & post own)
+create table if not exists public.lesson_questions (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  lesson_id uuid not null references public.lessons(id) on delete cascade,
+  author_id uuid not null references auth.users(id) on delete cascade,
+  body text not null check (char_length(trim(body)) between 1 and 2000),
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+create table if not exists public.lesson_answers (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  question_id uuid not null references public.lesson_questions(id) on delete cascade,
+  author_id uuid not null references auth.users(id) on delete cascade,
+  body text not null check (char_length(trim(body)) between 1 and 2000),
+  is_accepted boolean not null default false,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+-- 2.19 Privacy / GDPR Requests (Export & Delete-my-data tracking)
 create table if not exists public.privacy_requests (
   id uuid primary key default gen_random_uuid(),
   organization_id uuid references public.organizations(id) on delete set null,
@@ -342,6 +364,10 @@ create index if not exists idx_community_org_created on public.community_posts (
 create index if not exists idx_announcements_org_pub on public.announcements (organization_id, pinned desc, published_at desc);
 create index if not exists idx_lesson_notes_org_user_lesson on public.lesson_notes (organization_id, user_id, lesson_id, created_at desc);
 create index if not exists idx_lesson_notes_lesson on public.lesson_notes (lesson_id);
+create index if not exists idx_lesson_questions_org_lesson on public.lesson_questions (organization_id, lesson_id, created_at desc);
+create index if not exists idx_lesson_questions_lesson on public.lesson_questions (lesson_id);
+create index if not exists idx_lesson_answers_org_question on public.lesson_answers (organization_id, question_id, created_at);
+create index if not exists idx_lesson_answers_question on public.lesson_answers (question_id);
 create index if not exists idx_privacy_user on public.privacy_requests (user_id, requested_at desc);
 
 -- -----------------------------------------------------------------------------
@@ -355,7 +381,8 @@ begin
     'profiles', 'organizations', 'memberships', 'organization_invitations',
     'containers', 'modules', 'lessons', 'enrollments', 'lesson_progress',
     'attendance_records', 'assignments', 'submissions', 'fee_records',
-    'certificates', 'community_posts', 'announcements', 'lesson_notes', 'privacy_requests'
+    'certificates', 'community_posts', 'announcements', 'lesson_notes',
+    'lesson_questions', 'lesson_answers', 'privacy_requests'
   ] loop
     execute format('drop trigger if exists trg_%I_updated_at on public.%I', tbl, tbl);
     execute format(
@@ -436,6 +463,61 @@ end; $$;
 drop trigger if exists trg_lesson_notes_same_org on public.lesson_notes;
 create trigger trg_lesson_notes_same_org before insert or update on public.lesson_notes
   for each row execute function public.guard_same_org_lesson_note();
+
+create or replace function public.guard_same_org_lesson_question()
+returns trigger language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' and (
+    new.organization_id is distinct from old.organization_id
+    or new.lesson_id is distinct from old.lesson_id
+    or new.author_id is distinct from old.author_id
+  ) then
+    raise exception 'lesson_questions identity fields are immutable';
+  end if;
+  if not exists (
+    select 1 from public.lessons l
+    where l.id = new.lesson_id
+      and l.organization_id = new.organization_id
+  ) then
+    raise exception 'lesson/organization mismatch on lesson_questions';
+  end if;
+  return new;
+end; $$;
+
+drop trigger if exists trg_lesson_questions_same_org on public.lesson_questions;
+create trigger trg_lesson_questions_same_org before insert or update on public.lesson_questions
+  for each row execute function public.guard_same_org_lesson_question();
+
+create or replace function public.guard_same_org_lesson_answer()
+returns trigger language plpgsql as $$
+begin
+  if tg_op = 'INSERT' then
+    -- Acceptance only ever happens through accept_lesson_answer().
+    new.is_accepted = false;
+  elsif tg_op = 'UPDATE' then
+    if new.organization_id is distinct from old.organization_id
+       or new.question_id is distinct from old.question_id
+       or new.author_id is distinct from old.author_id then
+      raise exception 'lesson_answers identity fields are immutable';
+    end if;
+    if new.is_accepted is distinct from old.is_accepted
+       and coalesce(current_setting('prism.accepting_answer', true), '') <> '1' then
+      raise exception 'use accept_lesson_answer to change the accepted answer';
+    end if;
+  end if;
+  if not exists (
+    select 1 from public.lesson_questions q
+    where q.id = new.question_id
+      and q.organization_id = new.organization_id
+  ) then
+    raise exception 'question/organization mismatch on lesson_answers';
+  end if;
+  return new;
+end; $$;
+
+drop trigger if exists trg_lesson_answers_same_org on public.lesson_answers;
+create trigger trg_lesson_answers_same_org before insert or update on public.lesson_answers
+  for each row execute function public.guard_same_org_lesson_answer();
 
 -- Auto-create profile when a new Supabase Auth user signs up
 create or replace function public.handle_new_auth_user()
@@ -745,7 +827,9 @@ begin
     'submissions', coalesce((select jsonb_agg(to_jsonb(s)) from public.submissions s where s.user_id = auth.uid()), '[]'::jsonb),
     'fee_records', coalesce((select jsonb_agg(to_jsonb(f)) from public.fee_records f where f.user_id = auth.uid()), '[]'::jsonb),
     'certificates', coalesce((select jsonb_agg(to_jsonb(c)) from public.certificates c where c.user_id = auth.uid()), '[]'::jsonb),
-    'lesson_notes', coalesce((select jsonb_agg(to_jsonb(ln)) from public.lesson_notes ln where ln.user_id = auth.uid()), '[]'::jsonb)
+    'lesson_notes', coalesce((select jsonb_agg(to_jsonb(ln)) from public.lesson_notes ln where ln.user_id = auth.uid()), '[]'::jsonb),
+    'lesson_questions', coalesce((select jsonb_agg(to_jsonb(lq)) from public.lesson_questions lq where lq.author_id = auth.uid()), '[]'::jsonb),
+    'lesson_answers', coalesce((select jsonb_agg(to_jsonb(la)) from public.lesson_answers la where la.author_id = auth.uid()), '[]'::jsonb)
   );
 end;
 $$;
@@ -845,6 +929,66 @@ revoke all on function public.submit_fee_receipt(uuid, text, text, text) from pu
 revoke all on function public.submit_fee_receipt(uuid, text, text, text) from anon;
 grant execute on function public.submit_fee_receipt(uuid, text, text, text) to authenticated;
 
+-- 8.8 Lesson Q&A: accept / un-accept an answer (question author or staff only;
+-- accepting clears any previously accepted answer on the same question)
+create or replace function public.accept_lesson_answer(p_answer_id uuid)
+returns public.lesson_answers
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_answer public.lesson_answers;
+  v_question public.lesson_questions;
+begin
+  if auth.uid() is null then
+    raise exception 'authentication required' using errcode = '42501';
+  end if;
+
+  select * into v_answer from public.lesson_answers where id = p_answer_id;
+  if not found then
+    raise exception 'answer not found' using errcode = '42501';
+  end if;
+
+  select * into v_question from public.lesson_questions where id = v_answer.question_id;
+  if not found then
+    raise exception 'question not found' using errcode = '42501';
+  end if;
+
+  if v_question.author_id <> auth.uid()
+     and not public.is_org_staff(v_answer.organization_id) then
+    raise exception 'only the question author or teaching staff can accept an answer'
+      using errcode = '42501';
+  end if;
+
+  perform set_config('prism.accepting_answer', '1', true);
+
+  if v_answer.is_accepted then
+    update public.lesson_answers
+       set is_accepted = false
+     where id = p_answer_id
+    returning * into v_answer;
+  else
+    update public.lesson_answers
+       set is_accepted = false
+     where question_id = v_answer.question_id
+       and is_accepted = true;
+
+    update public.lesson_answers
+       set is_accepted = true
+     where id = p_answer_id
+    returning * into v_answer;
+  end if;
+
+  perform set_config('prism.accepting_answer', '', true);
+  return v_answer;
+end;
+$$;
+
+revoke all on function public.accept_lesson_answer(uuid) from public;
+revoke all on function public.accept_lesson_answer(uuid) from anon;
+grant execute on function public.accept_lesson_answer(uuid) to authenticated;
+
 -- Restrict table & RPC grants cleanly (least privilege; RLS governs every row)
 grant usage on schema public to anon, authenticated;
 revoke all on all tables in schema public from anon;
@@ -866,7 +1010,9 @@ grant select, insert, update, delete on
   public.certificates,
   public.community_posts,
   public.announcements,
-  public.lesson_notes
+  public.lesson_notes,
+  public.lesson_questions,
+  public.lesson_answers
 to authenticated;
 grant select, insert on public.privacy_requests to authenticated;
 
@@ -908,6 +1054,8 @@ alter table public.certificates enable row level security;
 alter table public.community_posts enable row level security;
 alter table public.announcements enable row level security;
 alter table public.lesson_notes enable row level security;
+alter table public.lesson_questions enable row level security;
+alter table public.lesson_answers enable row level security;
 alter table public.privacy_requests enable row level security;
 
 -- 9.1 profiles
@@ -1163,7 +1311,46 @@ drop policy if exists lesson_notes_delete_own on public.lesson_notes;
 create policy lesson_notes_delete_own on public.lesson_notes
   for delete using (user_id = auth.uid() and public.is_org_member(organization_id));
 
--- 9.18 privacy_requests (user sees & creates own only)
+-- 9.18 lesson_questions (members read & post own; author/staff update/delete)
+drop policy if exists lesson_questions_select on public.lesson_questions;
+create policy lesson_questions_select on public.lesson_questions
+  for select using (public.is_org_member(organization_id));
+
+drop policy if exists lesson_questions_insert on public.lesson_questions;
+create policy lesson_questions_insert on public.lesson_questions
+  for insert with check (author_id = auth.uid() and public.is_org_member(organization_id));
+
+drop policy if exists lesson_questions_update on public.lesson_questions;
+create policy lesson_questions_update on public.lesson_questions
+  for update using (author_id = auth.uid() or public.is_org_staff(organization_id))
+  with check (public.is_org_member(organization_id)
+              and (author_id = auth.uid() or public.is_org_staff(organization_id)));
+
+drop policy if exists lesson_questions_delete on public.lesson_questions;
+create policy lesson_questions_delete on public.lesson_questions
+  for delete using (author_id = auth.uid() or public.is_org_staff(organization_id));
+
+-- 9.19 lesson_answers (members read & post own; author/staff update/delete;
+-- is_accepted changes only via accept_lesson_answer RPC, guard-enforced)
+drop policy if exists lesson_answers_select on public.lesson_answers;
+create policy lesson_answers_select on public.lesson_answers
+  for select using (public.is_org_member(organization_id));
+
+drop policy if exists lesson_answers_insert on public.lesson_answers;
+create policy lesson_answers_insert on public.lesson_answers
+  for insert with check (author_id = auth.uid() and public.is_org_member(organization_id));
+
+drop policy if exists lesson_answers_update on public.lesson_answers;
+create policy lesson_answers_update on public.lesson_answers
+  for update using (author_id = auth.uid() or public.is_org_staff(organization_id))
+  with check (public.is_org_member(organization_id)
+              and (author_id = auth.uid() or public.is_org_staff(organization_id)));
+
+drop policy if exists lesson_answers_delete on public.lesson_answers;
+create policy lesson_answers_delete on public.lesson_answers
+  for delete using (author_id = auth.uid() or public.is_org_staff(organization_id));
+
+-- 9.20 privacy_requests (user sees & creates own only)
 drop policy if exists privacy_select_own on public.privacy_requests;
 create policy privacy_select_own on public.privacy_requests
   for select using (user_id = auth.uid());

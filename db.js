@@ -903,6 +903,118 @@
     if (error) throw error;
   }
 
+  /* ---------------- Lesson Q&A (members read/post; author/staff moderate) ---------------- */
+
+  function cleanQaBody(body) {
+    const clean = String(body || '').trim();
+    if (!clean || clean.length > 2000) throw new Error('INVALID_QA_BODY');
+    return clean;
+  }
+
+  async function listLessonQuestions(lessonId) {
+    if (!client) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('lesson_questions')
+      .select('*')
+      .eq('lesson_id', lessonId)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function listLessonAnswers(questionIds) {
+    if (!client) return [];
+    const ids = (questionIds || []).filter(Boolean);
+    if (!ids.length) return [];
+    const session = await getSession();
+    if (!session) return [];
+    const { data, error } = await client
+      .from('lesson_answers')
+      .select('*')
+      .in('question_id', ids)
+      .order('created_at', { ascending: true });
+    if (error) throw error;
+    return data || [];
+  }
+
+  /* Questions (newest first) + their answers (oldest first) for one lesson. */
+  async function listLessonQa(lessonId) {
+    const questions = await listLessonQuestions(lessonId);
+    const answers = await listLessonAnswers(questions.map((q) => q.id));
+    return { questions, answers };
+  }
+
+  async function createLessonQuestion({ orgId, lessonId, body } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { data, error } = await client
+      .from('lesson_questions')
+      .insert({
+        organization_id: orgId,
+        lesson_id: lessonId,
+        author_id: session.user.id,
+        body: cleanQaBody(body),
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteLessonQuestion(questionId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { error } = await client
+      .from('lesson_questions')
+      .delete()
+      .eq('id', questionId);
+    if (error) throw error;
+  }
+
+  async function createLessonAnswer({ orgId, questionId, body } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { data, error } = await client
+      .from('lesson_answers')
+      .insert({
+        organization_id: orgId,
+        question_id: questionId,
+        author_id: session.user.id,
+        body: cleanQaBody(body),
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteLessonAnswer(answerId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { error } = await client
+      .from('lesson_answers')
+      .delete()
+      .eq('id', answerId);
+    if (error) throw error;
+  }
+
+  /* Question author or staff only (RPC-validated); toggles acceptance and
+     clears any previously accepted answer on the same question. */
+  async function acceptLessonAnswer(answerId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const { data, error } = await client.rpc('accept_lesson_answer', { p_answer_id: answerId });
+    if (error) throw error;
+    return data;
+  }
+
   /* ---------------- Phase 2B: Certificates & Public Verification ---------------- */
 
   function buildVerifyUrl(verifyId) {
@@ -1011,6 +1123,14 @@
     listLessonNotes,
     createLessonNote,
     deleteLessonNote,
+    listLessonQuestions,
+    listLessonAnswers,
+    listLessonQa,
+    createLessonQuestion,
+    deleteLessonQuestion,
+    createLessonAnswer,
+    deleteLessonAnswer,
+    acceptLessonAnswer,
     buildVerifyUrl,
     issueCertificate,
     verifyCertificate,

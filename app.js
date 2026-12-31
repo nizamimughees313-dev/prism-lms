@@ -82,6 +82,9 @@
     lessonNotes: {}, // lessonId -> own private notes (live only)
     lessonNotesLoading: {}, // lessonId -> true while fetching
     lessonNotesError: {}, // lessonId -> true if fetch failed (e.g. migration not applied)
+    lessonQa: {}, // lessonId -> { questions, answers } (live only)
+    lessonQaLoading: {}, // lessonId -> true while fetching
+    lessonQaError: {}, // lessonId -> true if fetch failed (e.g. migration not applied)
     attendanceContainerId: null,
     attendanceDate: DB.dateInTimezone(DB.detectTimezone()),
     attendanceDateTouched: false,
@@ -165,6 +168,7 @@
     viewFees: () => ['admin', 'student'].includes(effectiveRole()),
     issueCert: () => ['admin', 'teacher'].includes(effectiveRole()),
     createAnnouncement: () => ['admin', 'teacher'].includes(effectiveRole()),
+    moderateQa: () => ['admin', 'teacher'].includes(effectiveRole()),
     manageSettings: () => effectiveRole() === 'admin',
   };
 
@@ -952,6 +956,43 @@
       });
   }
 
+  /* Lesson Q&A: fetched per lesson on demand (live), cached in live.lessonQa.
+     Mock mode uses ms().data.qa (normalized to answers[]; legacy saved
+     states with a single `reply` string are upgraded in place). */
+  function ensureLessonQa(lessonId) {
+    if (!isLiveAuthed() || !activeOrg() || !lessonId) return;
+    if (live.lessonQa[lessonId] || live.lessonQaLoading[lessonId]) return;
+    live.lessonQaLoading[lessonId] = true;
+    DB.listLessonQa(lessonId)
+      .then(({ questions, answers }) => {
+        // Merge: keep any just-posted rows a racing fetch might miss.
+        const existing = live.lessonQa[lessonId] || { questions: [], answers: [] };
+        const mergedQ = (questions || []).slice();
+        existing.questions.forEach((q) => { if (!mergedQ.find((x) => x.id === q.id)) mergedQ.unshift(q); });
+        const mergedA = (answers || []).slice();
+        existing.answers.forEach((a) => { if (!mergedA.find((x) => x.id === a.id)) mergedA.push(a); });
+        live.lessonQa[lessonId] = { questions: mergedQ, answers: mergedA };
+        delete live.lessonQaError[lessonId];
+      })
+      .catch(() => { live.lessonQaError[lessonId] = true; })
+      .finally(() => {
+        delete live.lessonQaLoading[lessonId];
+        if (state.view === 'player') renderMain();
+      });
+  }
+
+  function normalizeMockQa(lessonId) {
+    const list = ms().data.qa[lessonId] || (ms().data.qa[lessonId] = []);
+    list.forEach((q) => {
+      if (!Array.isArray(q.answers)) {
+        q.answers = q.reply
+          ? [{ id: `${q.id}-reply`, author: '', role: 'teacher', time: q.time || '', text: q.reply, isAccepted: false }]
+          : [];
+      }
+    });
+    return list;
+  }
+
   function renderPlayer() {
     const tr = terms();
     const m = ms();
@@ -988,7 +1029,55 @@
           text: n.body,
         }))
       : (m.data.notes[lesson.id] || []);
-    const qaList = m.data.qa[lesson.id] || [];
+    const liveQaMode = isLiveAuthed() && Boolean(activeOrg());
+    if (liveQaMode) ensureLessonQa(lesson.id);
+    const qaMemberMap = {};
+    if (liveQaMode) live.members.forEach((mb) => { qaMemberMap[mb.user_id] = mb; });
+    const qaAuthor = (authorId) => {
+      const mb = qaMemberMap[authorId];
+      if (mb) return { name: mb.full_name || mb.email, role: mb.role };
+      if (live.session && authorId === live.session.user.id) {
+        return { name: (live.profile && live.profile.full_name) || live.session.user.email, role: effectiveRole() };
+      }
+      return { name: String(authorId || '').slice(0, 8), role: '' };
+    };
+    const qaTz = (activeOrg() && activeOrg().timezone) || DB.detectTimezone();
+    const qaList = liveQaMode
+      ? ((live.lessonQa[lesson.id] || {}).questions || []).map((q) => ({
+          id: q.id,
+          authorId: q.author_id,
+          author: qaAuthor(q.author_id).name,
+          role: qaAuthor(q.author_id).role,
+          time: DB.formatUtcInTz(q.created_at, qaTz, state.lang),
+          text: q.body,
+          answers: ((live.lessonQa[lesson.id] || {}).answers || [])
+            .filter((a) => a.question_id === q.id)
+            .map((a) => ({
+              id: a.id,
+              authorId: a.author_id,
+              author: qaAuthor(a.author_id).name,
+              role: qaAuthor(a.author_id).role,
+              time: DB.formatUtcInTz(a.created_at, qaTz, state.lang),
+              text: a.body,
+              isAccepted: Boolean(a.is_accepted),
+            })),
+        }))
+      : normalizeMockQa(lesson.id).map((q) => ({
+          id: q.id,
+          authorId: null,
+          author: q.author,
+          role: q.role || '',
+          time: q.time || '',
+          text: q.text,
+          answers: q.answers.map((a) => ({
+            id: a.id, authorId: null, author: a.author, role: a.role || '',
+            time: a.time || '', text: a.text, isAccepted: Boolean(a.isAccepted),
+          })),
+        }));
+    const myMockName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
+    const qaIsMine = (item) => liveQaMode
+      ? Boolean(live.session && item.authorId === live.session.user.id)
+      : item.author === myMockName;
     const aiMsgs = m.aiMessages[lesson.id] || [
       { role: 'ai', text: `Preview tutor ready for "${lesson.title}".` },
     ];
@@ -1040,16 +1129,43 @@
         </div>`;
       }
       if (state.playerTab === 'qa') {
+        const qaLoading = liveQaMode && live.lessonQaLoading[lesson.id] && !live.lessonQa[lesson.id];
+        const qaError = liveQaMode && live.lessonQaError[lesson.id];
+        const answerHtml = (q, a) => `<div style="margin-top:6px;padding:8px 10px;border-radius:6px;background:var(--bg-subtle);font-size:12.5px;${a.isAccepted ? 'border:1px solid var(--success, #15803d)' : ''}">
+              <div class="row-between small muted" style="flex-wrap:wrap;gap:6px">
+                <strong>${esc(a.author)}${a.role ? ` · ${esc(a.role)}` : ''}</strong>
+                <span><bdi dir="ltr">${esc(a.time)}</bdi></span>
+              </div>
+              <div style="margin:4px 0;white-space:pre-wrap">${esc(a.text)}</div>
+              <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px">
+                ${a.isAccepted ? `<span class="tag tag-success">✓ ${esc(t('acceptedAnswer'))}</span>` : ''}
+                ${(qaIsMine(q) || can.moderateQa())
+                  ? `<button type="button" class="btn btn-secondary btn-sm" data-accept-answer="${esc(a.id)}">${esc(t(a.isAccepted ? 'unmarkAccepted' : 'markAccepted'))}</button>` : ''}
+                ${(qaIsMine(a) || can.moderateQa())
+                  ? `<button type="button" class="btn btn-danger btn-sm" data-delete-answer="${esc(a.id)}">${esc(t('deleteAnswer'))}</button>` : ''}
+              </div>
+            </div>`;
         return `<div class="stack">
-          <div class="preview-notice">${esc(t('qaPreviewNotice'))}</div>
+          <div class="small muted">${esc(t('qaNotice'))}</div>
           <form id="qa-form" class="stack">
-            <input id="qa-input" class="input" placeholder="${esc(t('postQuestion'))}…" />
+            <textarea id="qa-input" class="textarea" maxlength="2000" placeholder="${esc(t('askQuestionPlaceholder'))}"></textarea>
             <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-end">${esc(t('postQuestion'))}</button>
           </form>
-          ${qaList.length ? qaList.map((q) => `<div style="padding:11px 12px;border:1px solid var(--border);border-radius:8px">
-            <div class="row-between small muted"><strong>${esc(q.author)}</strong><span>${esc(q.time)}</span></div>
-            <div style="margin:4px 0;font-size:13px">${esc(q.text)}</div>
-            ${q.reply ? `<div style="margin-top:6px;padding:7px 10px;border-radius:6px;background:var(--bg-subtle);font-size:12.5px"><strong>Reply:</strong> ${esc(q.reply)}</div>` : ''}
+          ${qaError ? `<div class="preview-notice">${esc(t('qaLoadError'))}</div>` : ''}
+          ${qaLoading ? `<div class="small muted">${esc(t('loadingQa'))}</div>`
+            : qaList.length ? qaList.map((q) => `<div style="padding:11px 12px;border:1px solid var(--border);border-radius:8px">
+            <div class="row-between small muted" style="flex-wrap:wrap;gap:6px">
+              <strong>${esc(q.author)}${q.role ? ` · ${esc(q.role)}` : ''}</strong>
+              <span><bdi dir="ltr">${esc(q.time)}</bdi></span>
+            </div>
+            <div style="margin:4px 0;font-size:13px;white-space:pre-wrap">${esc(q.text)}</div>
+            ${(qaIsMine(q) || can.moderateQa())
+              ? `<div class="row" style="margin-top:6px"><button type="button" class="btn btn-danger btn-sm" data-delete-question="${esc(q.id)}">${esc(t('deleteQuestion'))}</button></div>` : ''}
+            ${q.answers.slice().sort((x, y) => Number(y.isAccepted) - Number(x.isAccepted)).map((a) => answerHtml(q, a)).join('')}
+            <form class="qa-answer-form stack" data-question-id="${esc(q.id)}" style="margin-top:8px">
+              <textarea class="textarea qa-answer-input" maxlength="2000" placeholder="${esc(t('answerPlaceholder'))}"></textarea>
+              <button type="submit" class="btn btn-secondary btn-sm" style="align-self:flex-end">${esc(t('postAnswer'))}</button>
+            </form>
           </div>`).join('') : `<div class="small muted">${esc(t('noQa'))}</div>`}
         </div>`;
       }
@@ -1139,7 +1255,7 @@
           <div class="tabs">
             <button type="button" class="tab-btn ${state.playerTab === 'notes' ? 'active' : ''}" data-player-tab="notes">${esc(t('notes'))} (${notes.length})</button>
             ${mods.aiTutor ? `<button type="button" class="tab-btn ${state.playerTab === 'ai' ? 'active' : ''}" data-player-tab="ai">${esc(t('aiTutor'))}</button>` : ''}
-            <button type="button" class="tab-btn ${state.playerTab === 'qa' ? 'active' : ''}" data-player-tab="qa">${esc(t('qa'))}</button>
+            <button type="button" class="tab-btn ${state.playerTab === 'qa' ? 'active' : ''}" data-player-tab="qa">${esc(t('qa'))} (${qaList.length})</button>
             <button type="button" class="tab-btn ${state.playerTab === 'resources' ? 'active' : ''}" data-player-tab="resources">${esc(t('resources'))}</button>
           </div>
           <div class="card-pad">${tabContent()}</div>
@@ -1929,7 +2045,7 @@
         live.orgs = [];
         live.activeOrgId = null;
         live.members = [];
-        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {};
+        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {};
         return;
       }
       const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
@@ -2065,7 +2181,7 @@
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
-      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {};
+      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {};
       live.attendanceDateTouched = false;
       live.attendanceContainerId = null;
       closeSidebar();
@@ -2080,7 +2196,7 @@
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
-    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {};
+    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {};
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
@@ -2319,6 +2435,103 @@
         } else {
           ms().data.notes[lesson.id] = (ms().data.notes[lesson.id] || []).filter((n) => n.id !== noteId);
           showToast(t('noteDeleted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const delQuestionBtn = e.target.closest('[data-delete-question]');
+    if (delQuestionBtn) {
+      const questionId = delQuestionBtn.dataset.deleteQuestion;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteLessonQuestion(questionId);
+          const cache = live.lessonQa[lesson.id] || { questions: [], answers: [] };
+          cache.questions = cache.questions.filter((q) => q.id !== questionId);
+          cache.answers = cache.answers.filter((a) => a.question_id !== questionId);
+          live.lessonQa[lesson.id] = cache;
+          showToast(t('questionDeleted'));
+          renderMain();
+        } else {
+          const list = normalizeMockQa(lesson.id);
+          const item = list.find((q) => q.id === questionId);
+          const myName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
+          if (!item || !(item.author === myName || can.moderateQa())) return;
+          ms().data.qa[lesson.id] = list.filter((q) => q.id !== questionId);
+          showToast(t('questionDeleted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const delAnswerBtn = e.target.closest('[data-delete-answer]');
+    if (delAnswerBtn) {
+      const answerId = delAnswerBtn.dataset.deleteAnswer;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteLessonAnswer(answerId);
+          const cache = live.lessonQa[lesson.id] || { questions: [], answers: [] };
+          cache.answers = cache.answers.filter((a) => a.id !== answerId);
+          live.lessonQa[lesson.id] = cache;
+          showToast(t('answerDeleted'));
+          renderMain();
+        } else {
+          const myName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
+          let removed = false;
+          normalizeMockQa(lesson.id).forEach((q) => {
+            const item = q.answers.find((a) => a.id === answerId);
+            if (item && (item.author === myName || can.moderateQa())) {
+              q.answers = q.answers.filter((a) => a.id !== answerId);
+              removed = true;
+            }
+          });
+          if (!removed) return;
+          showToast(t('answerDeleted'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const acceptBtn = e.target.closest('[data-accept-answer]');
+    if (acceptBtn) {
+      const answerId = acceptBtn.dataset.acceptAnswer;
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          const updated = await DB.acceptLessonAnswer(answerId);
+          const cache = live.lessonQa[lesson.id] || { questions: [], answers: [] };
+          cache.answers = cache.answers.map((a) => (a.question_id === updated.question_id
+            ? Object.assign({}, a, { is_accepted: a.id === updated.id ? updated.is_accepted : false })
+            : a));
+          live.lessonQa[lesson.id] = cache;
+          showToast(t(updated.is_accepted ? 'answerAcceptedToast' : 'answerUnacceptedToast'));
+          renderMain();
+        } else {
+          const myName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
+          let toggled = null;
+          normalizeMockQa(lesson.id).forEach((q) => {
+            const item = q.answers.find((a) => a.id === answerId);
+            if (!item || !(q.author === myName || can.moderateQa())) return;
+            const next = !item.isAccepted;
+            q.answers.forEach((a) => { a.isAccepted = a.id === answerId ? next : false; });
+            toggled = next;
+          });
+          if (toggled === null) return;
+          showToast(t(toggled ? 'answerAcceptedToast' : 'answerUnacceptedToast'));
           renderMain(); saveState();
         }
       } catch (err) {
@@ -2810,11 +3023,69 @@
     if (e.target.id === 'qa-form') {
       const txt = document.getElementById('qa-input').value.trim();
       if (!txt) return;
+      if (txt.length > 2000) { showToast(t('qaBodyTooLong')); return; }
       const lesson = getActiveLesson(getActiveCourse());
       if (!lesson) return;
-      m.data.qa[lesson.id] = m.data.qa[lesson.id] || [];
-      m.data.qa[lesson.id].unshift({ id: `q-${Date.now()}`, author: window.PRISM_ROLES.find((r) => r.id === state.role).user, role: state.role, time: 'Just now', text: txt, reply: '' });
-      showToast('Question posted'); renderMain(); saveState(); return;
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          const created = await DB.createLessonQuestion({
+            orgId: activeOrg().id, lessonId: lesson.id, body: txt,
+          });
+          const cache = live.lessonQa[lesson.id] || { questions: [], answers: [] };
+          if (!cache.questions.find((q) => q.id === created.id)) cache.questions.unshift(created);
+          live.lessonQa[lesson.id] = cache;
+          delete live.lessonQaError[lesson.id];
+          e.target.reset();
+          showToast(t('questionPosted'));
+          renderMain();
+        } catch (err) {
+          showToast(err.message === 'INVALID_QA_BODY' ? t('qaBodyTooLong') : err.message);
+        }
+        return;
+      }
+      normalizeMockQa(lesson.id).unshift({
+        id: `q-${Date.now()}`,
+        author: window.PRISM_ROLES.find((r) => r.id === state.role).user,
+        role: state.role, time: 'Just now', text: txt, answers: [],
+      });
+      e.target.reset();
+      showToast(t('questionPosted')); renderMain(); saveState(); return;
+    }
+
+    if (e.target.classList && e.target.classList.contains('qa-answer-form')) {
+      const questionId = e.target.dataset.questionId;
+      const input = e.target.querySelector('.qa-answer-input');
+      const txt = input ? input.value.trim() : '';
+      if (!txt || !questionId) return;
+      if (txt.length > 2000) { showToast(t('qaBodyTooLong')); return; }
+      const lesson = getActiveLesson(getActiveCourse());
+      if (!lesson) return;
+      if (isLiveAuthed() && activeOrg()) {
+        try {
+          const created = await DB.createLessonAnswer({
+            orgId: activeOrg().id, questionId, body: txt,
+          });
+          const cache = live.lessonQa[lesson.id] || { questions: [], answers: [] };
+          if (!cache.answers.find((a) => a.id === created.id)) cache.answers.push(created);
+          live.lessonQa[lesson.id] = cache;
+          delete live.lessonQaError[lesson.id];
+          e.target.reset();
+          showToast(t('answerPosted'));
+          renderMain();
+        } catch (err) {
+          showToast(err.message === 'INVALID_QA_BODY' ? t('qaBodyTooLong') : err.message);
+        }
+        return;
+      }
+      const question = normalizeMockQa(lesson.id).find((q) => q.id === questionId);
+      if (!question) return;
+      question.answers.push({
+        id: `a-${Date.now()}`,
+        author: window.PRISM_ROLES.find((r) => r.id === state.role).user,
+        role: state.role, time: 'Just now', text: txt, isAccepted: false,
+      });
+      e.target.reset();
+      showToast(t('answerPosted')); renderMain(); saveState(); return;
     }
 
     if (e.target.id === 'grade-form') {
