@@ -470,7 +470,7 @@
     if (!client) return [];
     const { data, error } = await client
       .from('memberships')
-      .select('user_id, role, status, created_at')
+      .select('id, user_id, role, status, created_at')
       .eq('organization_id', orgId);
     if (error) throw error;
     if (!data || !data.length) return [];
@@ -483,9 +483,58 @@
     (profiles || []).forEach((p) => { map[p.id] = p; });
     return data.map((m) => ({
       ...m,
+      membership_id: m.id,
       email: map[m.user_id]?.email || '',
       full_name: map[m.user_id]?.full_name || '',
     }));
+  }
+
+  /* Member management (owner/admin only; SECURITY DEFINER RPCs enforce
+     owner protection + last-admin protection server-side). */
+  async function listOrgMembers(orgId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client.rpc('list_org_members', { p_org_id: orgId });
+    if (error) throw error;
+    return (data || []).map((m) => ({ ...m, id: m.membership_id }));
+  }
+
+  async function listOrgInvitations(orgId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client.rpc('list_org_invitations', { p_org_id: orgId });
+    if (error) throw error;
+    return (data || []).map((i) => ({ ...i, id: i.invitation_id }));
+  }
+
+  async function changeMemberRole({ orgId, membershipId, role }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    if (!['admin', 'teacher', 'student'].includes(role)) throw new Error('INVALID_MEMBER_ROLE');
+    const { data, error } = await client.rpc('change_member_role', {
+      p_org_id: orgId,
+      p_membership_id: membershipId,
+      p_role: role,
+    });
+    if (error) throw error;
+    return data;
+  }
+
+  async function removeOrgMember({ orgId, membershipId }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client.rpc('remove_org_member', {
+      p_org_id: orgId,
+      p_membership_id: membershipId,
+    });
+    if (error) throw error;
+    return data;
+  }
+
+  async function revokeOrgInvitation({ orgId, invitationId }) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { data, error } = await client.rpc('revoke_org_invitation', {
+      p_org_id: orgId,
+      p_invitation_id: invitationId,
+    });
+    if (error) throw error;
+    return data;
   }
 
   /* ---------------- Vertical Slice: Containers, Modules, Lessons, Progress ---------------- */
@@ -1221,6 +1270,11 @@
     updateOrganizationModules,
     inviteMember,
     listMembers,
+    listOrgMembers,
+    listOrgInvitations,
+    changeMemberRole,
+    removeOrgMember,
+    revokeOrgInvitation,
     loadWorkspaceSlice,
     createContainer,
     createModule,

@@ -85,6 +85,11 @@
     lessonQa: {}, // lessonId -> { questions, answers } (live only)
     lessonQaLoading: {}, // lessonId -> true while fetching
     lessonQaError: {}, // lessonId -> true if fetch failed (e.g. migration not applied)
+    orgMembers: null, // admin member-management list for active org (live only)
+    orgInvitations: null, // pending invitations for active org (live only)
+    membersLoading: false,
+    membersError: false,
+    membersOrgId: null,
     communitySocial: null, // { likes, replies, leaderboard } for active org (live only)
     communitySocialLoading: false,
     communitySocialError: false,
@@ -118,6 +123,12 @@
       }
       if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.announcements)) {
         merged.modeStates[id].data.announcements = clone(window.PRISM_MODE_DATA[id].announcements || []);
+      }
+      if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.members)) {
+        merged.modeStates[id].data.members = clone(window.PRISM_MODE_DATA[id].members || []);
+      }
+      if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.invitations)) {
+        merged.modeStates[id].data.invitations = clone(window.PRISM_MODE_DATA[id].invitations || []);
       }
       if (merged.modeStates[id].data && Array.isArray(merged.modeStates[id].data.community)) {
         merged.modeStates[id].data.community.forEach((post) => {
@@ -180,6 +191,7 @@
     moderateQa: () => ['admin', 'teacher'].includes(effectiveRole()),
     moderateCommunity: () => ['admin', 'teacher'].includes(effectiveRole()),
     manageSettings: () => effectiveRole() === 'admin',
+    manageMembers: () => effectiveRole() === 'admin', // owner maps to admin in effectiveRole
   };
 
   function showToast(msg) {
@@ -2027,6 +2039,120 @@
     `;
   }
 
+  /* Member management (owner/admin): live via SECURITY DEFINER RPCs,
+     mock simulates on ms().data.members / invitations. */
+  function clearMemberManagement() {
+    live.orgMembers = null;
+    live.orgInvitations = null;
+    live.membersLoading = false;
+    live.membersError = false;
+    live.membersOrgId = null;
+  }
+
+  function ensureMemberManagement(force = false) {
+    if (!isLiveAuthed() || !activeOrg() || !can.manageMembers()) return;
+    if (live.membersLoading) return;
+    if (live.orgMembers && live.membersOrgId === activeOrg().id && !force) return;
+    const orgId = activeOrg().id;
+    live.membersLoading = true;
+    Promise.all([DB.listOrgMembers(orgId), DB.listOrgInvitations(orgId)])
+      .then(([members, invitations]) => {
+        if (!activeOrg() || activeOrg().id !== orgId) return;
+        live.orgMembers = members || [];
+        live.orgInvitations = invitations || [];
+        live.membersOrgId = orgId;
+        live.membersError = false;
+      })
+      .catch(() => { live.membersError = true; live.membersOrgId = orgId; })
+      .finally(() => {
+        live.membersLoading = false;
+        if (state.view === 'settings') renderMain();
+      });
+  }
+
+  function memberRoleLabel(role) {
+    return t({ owner: 'roleOwner', admin: 'roleAdmin', teacher: 'roleTeacher', student: 'roleStudent', parent: 'roleParent' }[role] || 'roleStudent');
+  }
+
+  function memberStatusLabel(status) {
+    return t({ active: 'statusActive', suspended: 'statusSuspended', pending: 'statusPending' }[status] || 'statusActive');
+  }
+
+  function renderMembersSection() {
+    if (!can.manageMembers()) return '';
+    const liveMode = isLiveAuthed() && activeOrg();
+    if (liveMode) ensureMemberManagement();
+    const members = liveMode
+      ? (live.orgMembers || []).map((mb) => ({
+          id: mb.membership_id || mb.id,
+          name: mb.full_name || mb.name || mb.email || '',
+          email: mb.email || '',
+          role: mb.role,
+          status: mb.status || 'active',
+          isSelf: Boolean(mb.is_self) || mb.user_id === live.session.user.id,
+        }))
+      : (ms().data.members || []);
+    const invitations = liveMode
+      ? (live.orgInvitations || []).map((i) => ({ id: i.invitation_id || i.id, email: i.email, role: i.role, status: 'pending' }))
+      : (ms().data.invitations || []);
+    const adminCount = members.filter((mb) => mb.status === 'active' && ['owner', 'admin'].includes(mb.role)).length;
+
+    const roleSelect = (mb) => {
+      const lastAdminSelf = mb.isSelf && mb.role === 'admin' && adminCount <= 1;
+      const disabled = mb.role === 'owner' || lastAdminSelf;
+      const opts = ['admin', 'teacher', 'student'].map((r) =>
+        `<option value="${r}" ${mb.role === r ? 'selected' : ''}>${esc(memberRoleLabel(r))}</option>`).join('');
+      const extra = mb.role === 'owner' || mb.role === 'parent'
+        ? `<option value="${esc(mb.role)}" selected disabled>${esc(memberRoleLabel(mb.role))}</option>` : '';
+      return `<select class="select" style="min-width:118px" data-member-role="${esc(mb.id)}" ${disabled ? 'disabled' : ''}
+        aria-label="${esc(t('memberRole'))}: ${esc(mb.name)}" title="${esc(mb.role === 'owner' ? t('ownerProtected') : lastAdminSelf ? t('lastAdminGuard') : '')}">${extra}${opts}</select>`;
+    };
+
+    return `
+      <div class="card" style="overflow:hidden;margin-top:16px">
+        <div class="card-pad row-between" style="flex-wrap:wrap;gap:8px">
+          <div><h2 style="margin:0;font-size:16px">${esc(t('membersTitle'))} ${liveMode ? `<span class="tag tag-success">${esc(t('liveSliceBadge'))}</span>` : ''}</h2>
+          <p class="small muted" style="margin:4px 0 0">${esc(t('membersDesc'))}</p></div>
+          ${liveMode ? `<button type="button" class="btn btn-primary btn-sm" data-open-modal="invite-modal">${esc(t('inviteBtn'))}</button>` : ''}
+        </div>
+        ${liveMode && live.membersError ? `<div class="mock-banner" style="margin:0 16px 12px">${esc(t('membersLoadError'))}</div>` : ''}
+        ${liveMode && live.membersLoading && !live.orgMembers ? `<div class="card-pad muted" role="status">${esc(t('loadingMembers'))}</div>` : `
+        <div class="swipe-hint">${esc(t('swipeHint'))}</div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>${esc(t('memberName'))}</th><th>${esc(t('memberEmail'))}</th><th>${esc(t('memberRole'))}</th><th>${esc(t('memberStatus'))}</th><th>${esc(t('memberActions'))}</th></tr></thead>
+            <tbody>
+              ${members.length ? members.map((mb) => {
+                const lastAdminSelf = mb.isSelf && mb.role === 'admin' && adminCount <= 1;
+                const removeDisabled = mb.role === 'owner' || lastAdminSelf;
+                return `<tr>
+                  <td style="font-weight:600">${esc(mb.name)}${mb.isSelf ? ` <span class="tag tag-teal">${esc(t('youTag'))}</span>` : ''}</td>
+                  <td class="mono small"><bdi dir="ltr">${esc(mb.email)}</bdi></td>
+                  <td>${roleSelect(mb)}</td>
+                  <td><span class="tag ${mb.status === 'active' ? 'tag-success' : 'tag-amber'}">${esc(memberStatusLabel(mb.status))}</span></td>
+                  <td><button type="button" class="btn btn-danger btn-sm" data-remove-member="${esc(mb.id)}" ${removeDisabled ? 'disabled' : ''}
+                    title="${esc(mb.role === 'owner' ? t('ownerProtected') : lastAdminSelf ? t('lastAdminGuard') : '')}">${esc(t('removeMember'))}</button></td>
+                </tr>`;
+              }).join('') : `<tr><td colspan="5" class="muted">${esc(t('noMembersYet'))}</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+        <div class="card-pad">
+          <h3 style="margin:0 0 8px;font-size:14px">${esc(t('pendingInvitations'))}</h3>
+          ${invitations.length ? `<div class="table-wrap"><table>
+            <thead><tr><th>${esc(t('memberEmail'))}</th><th>${esc(t('memberRole'))}</th><th>${esc(t('memberStatus'))}</th><th>${esc(t('memberActions'))}</th></tr></thead>
+            <tbody>${invitations.map((inv) => `<tr>
+              <td class="mono small"><bdi dir="ltr">${esc(inv.email)}</bdi></td>
+              <td><span class="tag">${esc(memberRoleLabel(inv.role))}</span></td>
+              <td><span class="tag tag-amber">${esc(memberStatusLabel('pending'))}</span></td>
+              <td><button type="button" class="btn btn-danger btn-sm" data-revoke-invitation="${esc(inv.id)}">${esc(t('revokeInvitation'))}</button></td>
+            </tr>`).join('')}</tbody>
+          </table></div>` : `<div class="small muted">${esc(t('noPendingInvitations'))}</div>`}
+        </div>`}
+      </div>
+    `;
+  }
+
   function renderSettings() {
     if (!can.manageSettings()) return renderRestricted();
     const mc = modeCfg();
@@ -2077,6 +2203,7 @@
           <div class="small muted">${isLiveAuthed() ? esc(t('liveSliceBadge')) : `${esc(t('localSaveNote'))} ${esc(t('sampleDataNote'))}`} (<strong>${esc(isLiveAuthed() && activeOrg() ? activeOrg().name : (state.lang === 'ur' ? mc.urduOrg : mc.orgName))}</strong>)</div>
         </div>
       </div>
+      ${renderMembersSection()}
     `;
   }
 
@@ -2174,7 +2301,7 @@
         live.orgs = [];
         live.activeOrgId = null;
         live.members = [];
-        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial();
+        live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial(); clearMemberManagement();
         return;
       }
       const [profile, orgs] = await Promise.all([DB.getMyProfile(), DB.listMyOrganizations()]);
@@ -2310,7 +2437,7 @@
   document.getElementById('mode-select').addEventListener('change', async (e) => {
     if (isLiveAuthed()) {
       live.activeOrgId = e.target.value;
-      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial();
+      live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial(); clearMemberManagement();
       live.attendanceDateTouched = false;
       live.attendanceContainerId = null;
       closeSidebar();
@@ -2325,7 +2452,7 @@
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
-    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial();
+    live.lessonNotes = {}; live.lessonNotesLoading = {}; live.lessonNotesError = {}; live.lessonQa = {}; live.lessonQaLoading = {}; live.lessonQaError = {}; clearCommunitySocial(); clearMemberManagement();
     live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
@@ -2884,12 +3011,96 @@
       return;
     }
 
+    const removeMemberBtn = e.target.closest('[data-remove-member]');
+    if (removeMemberBtn && !removeMemberBtn.disabled) {
+      if (!can.manageMembers()) return;
+      if (!window.confirm(t('confirmRemoveMember'))) return;
+      const membershipId = removeMemberBtn.dataset.removeMember;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.removeOrgMember({ orgId: activeOrg().id, membershipId });
+          live.orgMembers = (live.orgMembers || []).filter((mb) => (mb.membership_id || mb.id) !== membershipId);
+          renderMain(); showToast(t('memberRemoved'));
+          clearMemberManagement();
+          await refreshLiveData();
+          ensureMemberManagement(true);
+        } else {
+          const list = ms().data.members || [];
+          const target = list.find((mb) => mb.id === membershipId);
+          if (!target) return;
+          if (target.role === 'owner') { showToast(t('ownerProtected')); return; }
+          const admins = list.filter((mb) => mb.status === 'active' && ['owner', 'admin'].includes(mb.role)).length;
+          if (target.isSelf && admins <= 1) { showToast(t('lastAdminGuard')); return; }
+          ms().data.members = list.filter((mb) => mb.id !== membershipId);
+          renderMain(); saveState(); showToast(t('memberRemoved'));
+        }
+      } catch (err) {
+        showToast(/last admin/i.test(err.message || '') ? t('lastAdminGuard')
+          : /owner/i.test(err.message || '') ? t('ownerProtected') : (err.message || 'Error'));
+        renderMain();
+      }
+      return;
+    }
+
+    const revokeInvBtn = e.target.closest('[data-revoke-invitation]');
+    if (revokeInvBtn) {
+      if (!can.manageMembers()) return;
+      if (!window.confirm(t('confirmRevokeInvitation'))) return;
+      const invitationId = revokeInvBtn.dataset.revokeInvitation;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.revokeOrgInvitation({ orgId: activeOrg().id, invitationId });
+          live.orgInvitations = (live.orgInvitations || []).filter((i) => (i.invitation_id || i.id) !== invitationId);
+          renderMain(); showToast(t('invitationRevoked'));
+          ensureMemberManagement(true);
+        } else {
+          ms().data.invitations = (ms().data.invitations || []).filter((i) => i.id !== invitationId);
+          renderMain(); saveState(); showToast(t('invitationRevoked'));
+        }
+      } catch (err) {
+        showToast(err.message || 'Error');
+        renderMain();
+      }
+      return;
+    }
+
     const toastBtn = e.target.closest('[data-toast]');
     if (toastBtn) showToast(toastBtn.dataset.toast);
   });
 
-  document.addEventListener('change', (e) => {
-    if (e.target.id === 'player-course-select') {
+  document.addEventListener('change', async (e) => {
+    if (e.target.matches && e.target.matches('[data-member-role]')) {
+      if (!can.manageMembers()) return;
+      const membershipId = e.target.dataset.memberRole;
+      const role = e.target.value;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.changeMemberRole({ orgId: activeOrg().id, membershipId, role });
+          const row = (live.orgMembers || []).find((mb) => (mb.membership_id || mb.id) === membershipId);
+          if (row) row.role = role;
+          renderMain(); showToast(t('memberRoleChanged'));
+          clearMemberManagement();
+          await refreshLiveData();
+          ensureMemberManagement(true);
+          showToast(t('memberRoleChanged'));
+        } else {
+          const list = ms().data.members || [];
+          const target = list.find((mb) => mb.id === membershipId);
+          if (!target) return;
+          if (target.role === 'owner') { showToast(t('ownerProtected')); renderMain(); return; }
+          const admins = list.filter((mb) => mb.status === 'active' && ['owner', 'admin'].includes(mb.role)).length;
+          if (target.isSelf && target.role === 'admin' && role !== 'admin' && admins <= 1) {
+            showToast(t('lastAdminGuard')); renderMain(); return;
+          }
+          target.role = role;
+          renderMain(); saveState(); showToast(t('memberRoleChanged'));
+        }
+      } catch (err) {
+        showToast(/last admin/i.test(err.message || '') ? t('lastAdminGuard')
+          : /owner/i.test(err.message || '') ? t('ownerProtected') : (err.message || 'Error'));
+        renderMain();
+      }
+    } else if (e.target.id === 'player-course-select') {
       const c = getActiveCoursesList().find((x) => x.id === e.target.value);
       if (c) { ms().activeCourseId = c.id; ms().activeLessonId = (c.lessons[0] || {}).id || null; renderMain(); saveState(); }
     } else if (e.target.id === 'att-container-select') {
@@ -3040,7 +3251,9 @@
         });
         e.target.reset();
         document.getElementById('invite-modal').classList.remove('open');
+        clearMemberManagement();
         await refreshLiveData();
+        ensureMemberManagement(true);
         showToast(`${res.status}: ${res.email}`);
       } catch (err) {
         showToast(err.message);
