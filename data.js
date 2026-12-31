@@ -586,7 +586,7 @@ window.PRISM_I18N = {
     issuedAtLabel: 'Issued At',
     verifyIdLabel: 'Verify ID',
     validityLabel: 'Validity',
-    phase2bPartialBanner: 'Live Postgres data: Assignments, Submissions, Attendance, Fees, Community Posts & Certificates.',
+    phase2bPartialBanner: 'Live Postgres data: Assignments, Submissions, Attendance, Fees, Community Posts, Announcements & Certificates.',
     submitted: 'Submitted',
     previewTag: 'Preview',
     loadingWorkspace: 'Loading your workspace…',
@@ -594,6 +594,16 @@ window.PRISM_I18N = {
     createdToast: 'Created',
     postHeadlinePlaceholder: 'Headline…',
     postDetailsPlaceholder: 'Details…',
+    announcementsTitle: 'Announcements',
+    newAnnouncementBtn: '+ New Announcement',
+    createAnnouncementTitle: 'New Announcement',
+    announcementBodyField: 'Message',
+    pinAnnouncement: 'Pin to top',
+    pinnedTag: 'Pinned',
+    noAnnouncementsYet: 'No announcements yet.',
+    announcementPublished: 'Announcement published',
+    announcementDeleted: 'Announcement deleted',
+    deleteAnnouncement: 'Delete',
   },
   ur: {
     overview: 'جائزہ',
@@ -883,7 +893,7 @@ window.PRISM_I18N = {
     issuedAtLabel: 'جاری کرنے کی تاریخ',
     verifyIdLabel: 'تصدیقی آئی ڈی',
     validityLabel: 'حیثیت',
-    phase2bPartialBanner: 'لائیو Postgres ڈیٹا: اسائنمنٹس، حاضری، فیس، کمیونٹی پوسٹس اور سرٹیفکیٹس۔',
+    phase2bPartialBanner: 'لائیو Postgres ڈیٹا: اسائنمنٹس، حاضری، فیس، کمیونٹی پوسٹس، اعلانات اور سرٹیفکیٹس۔',
     submitted: 'جمع شدہ',
     previewTag: 'پیش نظارہ',
     loadingWorkspace: 'آپ کا ورک اسپیس لوڈ ہو رہا ہے…',
@@ -891,6 +901,16 @@ window.PRISM_I18N = {
     createdToast: 'بن گیا',
     postHeadlinePlaceholder: 'عنوان…',
     postDetailsPlaceholder: 'تفصیلات…',
+    announcementsTitle: 'اعلانات',
+    newAnnouncementBtn: '+ نیا اعلان',
+    createAnnouncementTitle: 'نیا اعلان',
+    announcementBodyField: 'پیغام',
+    pinAnnouncement: 'اوپر پن کریں',
+    pinnedTag: 'پن شدہ',
+    noAnnouncementsYet: 'ابھی کوئی اعلان نہیں۔',
+    announcementPublished: 'اعلان شائع ہو گیا',
+    announcementDeleted: 'اعلان حذف کر دیا گیا',
+    deleteAnnouncement: 'حذف کریں',
   },
 };
 
@@ -955,6 +975,10 @@ window.PRISM_MODE_DATA = {
       { id: 'sf-2', student: 'Zain Ali', isMine: false, item: 'Grade 10 Term 2 Tuition', amount: 5500, method: 'Bank Challan', date: 'Dec 29, 2026', status: 'pending' },
       { id: 'sf-3', student: 'Fatima Javed', isMine: false, item: 'Lab & Library Fee', amount: 4500, method: 'EasyPaisa', date: 'Dec 26, 2026', status: 'paid' },
       { id: 'sf-4', student: 'Amina Hassan', isMine: true, item: 'Grade 10 Transport Fee', amount: 2500, method: 'manual', date: 'Jan 02, 2027', status: 'pending' },
+    ],
+    announcements: [
+      { id: 'ann-sch-1', author: 'Sana Tariq', authorRole: 'admin', title: 'Term 2 fee deadline — Friday', body: 'Please clear Term 2 tuition by Friday. JazzCash, EasyPaisa, Raast and bank challan receipts can be submitted from the Fees page.', pinned: true, time: '2h ago' },
+      { id: 'ann-sch-2', author: 'Usman Malik', authorRole: 'teacher', title: 'Parent-Teacher Meeting — Saturday 10:00 AM', body: 'Progress sheets and attendance summaries will be reviewed in the main hall.', pinned: false, time: '1d ago' },
     ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 940, streak: 11, badge: 'Honor Roll' },
@@ -1024,6 +1048,10 @@ window.PRISM_MODE_DATA = {
       { id: 'uf-2', student: 'Faisal Raza', isMine: false, item: 'Fall 2026 Tuition (15 Cr)', amount: 48000, method: 'Raast / Card', date: 'Dec 27, 2026', status: 'pending' },
       { id: 'uf-3', student: 'Hira Siddiqui', isMine: false, item: 'Hostel & Lab Charges', amount: 18500, method: 'JazzCash', date: 'Dec 24, 2026', status: 'paid' },
     ],
+    announcements: [
+      { id: 'ann-uni-1', author: 'Dr. Imran Qureshi', authorRole: 'teacher', title: 'Midterm seating plan released', body: 'Check your roll number and hall before the CS-204 midterm on Monday.', pinned: true, time: '3h ago' },
+      { id: 'ann-uni-2', author: 'Horizon Tech University', authorRole: 'admin', title: 'Library hours extended', body: 'The central library now stays open until 10 PM during exam week.', pinned: false, time: '2d ago' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 1620, streak: 14, badge: 'Dean’s List' },
       { name: 'Bilal Ahmed', xp: 1490, streak: 10, badge: 'TA Pick' },
@@ -1088,6 +1116,10 @@ window.PRISM_MODE_DATA = {
       { id: 'af-1', student: 'Amina Hassan', isMine: true, item: 'ECAT Crash Monthly Voucher', amount: 8500, method: 'EasyPaisa', date: 'Dec 28, 2026', status: 'paid' },
       { id: 'af-2', student: 'Hassan Raza', isMine: false, item: 'MDCAT Intensive Voucher', amount: 11000, method: 'JazzCash', date: 'Dec 29, 2026', status: 'pending' },
     ],
+    announcements: [
+      { id: 'ann-aca-1', author: 'Apex Prep Academy', authorRole: 'admin', title: 'MDCAT mock test — Sunday 9 AM', body: 'Full-length mock with OMR practice. Bring your CNIC/B-Form copy and roll number slip.', pinned: true, time: '1h ago' },
+      { id: 'ann-aca-2', author: 'Apex Prep Academy', authorRole: 'admin', title: 'Fee installment reminder', body: 'Second installment is due this week; submit your JazzCash/EasyPaisa receipt from the Fees page.', pinned: false, time: '1d ago' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 1180, streak: 16, badge: 'Top Scorer' },
       { name: 'Hassan Raza', xp: 1095, streak: 11, badge: 'Speed Demon' },
@@ -1150,6 +1182,10 @@ window.PRISM_MODE_DATA = {
       { id: 'cf-2', student: 'Danial Khan', isMine: false, item: 'No-Code Automations Bootcamp', amount: 18000, method: 'Raast / Card', date: 'Dec 29, 2026', status: 'pending' },
       { id: 'cf-3', student: 'Sara Ahmed', isMine: false, item: 'Content Strategy Guide', amount: 4900, method: 'JazzCash', date: 'Dec 25, 2026', status: 'paid' },
     ],
+    announcements: [
+      { id: 'ann-cre-1', author: 'Bilal Studio', authorRole: 'admin', title: 'New live Q&A session this Friday', body: 'Bring your project questions — the session link will appear in your course player.', pinned: true, time: '4h ago' },
+      { id: 'ann-cre-2', author: 'Bilal Studio', authorRole: 'admin', title: 'Certificate verification is live', body: 'Every issued certificate now has a QR code anyone can scan to verify.', pinned: false, time: '3d ago' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 1480, streak: 12, badge: 'Top Builder' },
       { name: 'Danial Khan', xp: 1310, streak: 8, badge: 'Shipper' },
@@ -1209,6 +1245,10 @@ window.PRISM_MODE_DATA = {
       { id: 'os-2', name: 'Omar Sheikh', isMine: false, ref: 'EMP-188', cohort: 'Operations', status: 'present', rate: 95 },
     ],
     fees: [],
+    announcements: [
+      { id: 'ann-cor-1', author: 'Meridian Labs L&D', authorRole: 'admin', title: 'Compliance training due this month', body: 'All staff must complete the data-privacy module before month end.', pinned: true, time: '5h ago' },
+      { id: 'ann-cor-2', author: 'Meridian Labs L&D', authorRole: 'admin', title: 'New onboarding track published', body: 'Managers: assign the updated onboarding track to new joiners.', pinned: false, time: '2d ago' },
+    ],
     leaderboard: [
       { name: 'Engineering Team', xp: 2480, streak: 18, badge: '98% Compliant' },
       { name: 'Product Design', xp: 2190, streak: 12, badge: '95% Compliant' },
@@ -1248,6 +1288,10 @@ window.PRISM_MODE_DATA = {
     community: [],
     attendance: [],
     fees: [],
+    announcements: [
+      { id: 'ann-lrn-1', author: 'My Study Space', authorRole: 'admin', title: 'Keep the streak going', body: 'You are on a 14-day focus streak. One lesson today keeps it alive.', pinned: true, time: '1h ago' },
+      { id: 'ann-lrn-2', author: 'My Study Space', authorRole: 'admin', title: 'Weekly goal check-in', body: 'Review your goals and pick one lesson to finish this week.', pinned: false, time: '1d ago' },
+    ],
     leaderboard: [
       { name: 'Amina Hassan', xp: 620, streak: 14, badge: 'Solo Focus' },
     ],

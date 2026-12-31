@@ -77,7 +77,7 @@
     members: [],
     slice: {
       containers: [], modules: [], lessons: [], progress: [], enrollments: [],
-      assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [],
+      assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [],
     },
     attendanceContainerId: null,
     attendanceDate: DB.dateInTimezone(DB.detectTimezone()),
@@ -105,6 +105,9 @@
       if (!merged.modeStates || !merged.modeStates[id]) {
         merged.modeStates = merged.modeStates || {};
         merged.modeStates[id] = makeModeState(id);
+      }
+      if (merged.modeStates[id].data && !Array.isArray(merged.modeStates[id].data.announcements)) {
+        merged.modeStates[id].data.announcements = clone(window.PRISM_MODE_DATA[id].announcements || []);
       }
     });
     if (!window.PRISM_MODES[merged.mode]) merged.mode = 'school';
@@ -158,6 +161,7 @@
     manageFees: () => effectiveRole() === 'admin',
     viewFees: () => ['admin', 'student'].includes(effectiveRole()),
     issueCert: () => ['admin', 'teacher'].includes(effectiveRole()),
+    createAnnouncement: () => ['admin', 'teacher'].includes(effectiveRole()),
     manageSettings: () => effectiveRole() === 'admin',
   };
 
@@ -339,6 +343,13 @@
     if (rRef) rRef.placeholder = t('receiptReferenceHint');
     const rUrl = document.getElementById('receipt-url');
     if (rUrl) rUrl.placeholder = t('receiptLinkHint');
+
+    set('announcement-modal-title', t('createAnnouncementTitle'));
+    set('lbl-an-title', t('titleField'));
+    set('lbl-an-body', t('announcementBodyField'));
+    set('lbl-an-pinned', t('pinAnnouncement'));
+    set('btn-an-cancel', t('cancel'));
+    set('btn-an-submit', t('create'));
 
     set('cert-modal-title', t('issueCertTitle'));
     set('lbl-ct-member', t('memberField'));
@@ -659,6 +670,52 @@
 
   /* ---------------- VIEWS ---------------- */
 
+  function renderAnnouncements() {
+    const liveMode = isLiveAuthed() && activeOrg();
+    const raw = liveMode ? (live.slice.announcements || []) : (ms().data.announcements || []);
+    const items = raw.slice().sort((a, b) => {
+      if (Boolean(b.pinned) !== Boolean(a.pinned)) return b.pinned ? 1 : -1;
+      const da = Date.parse(a.published_at || a.created_at || '') || 0;
+      const db = Date.parse(b.published_at || b.created_at || '') || 0;
+      return db - da;
+    });
+    const tz = liveMode ? (activeOrg().timezone || 'UTC') : null;
+    const memberMap = {};
+    if (liveMode) live.members.forEach((mb) => { memberMap[mb.user_id] = mb; });
+    const myName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
+    const rows = items.length ? items.map((a) => {
+      let authorName; let when; let canDel;
+      if (liveMode) {
+        const author = memberMap[a.author_id];
+        authorName = author ? (author.full_name || author.email) : String(a.author_id || '').slice(0, 8);
+        when = DB.formatUtcInTz(a.published_at || a.created_at, tz, state.lang);
+        canDel = a.author_id === live.session.user.id || can.manageSettings();
+      } else {
+        authorName = a.author || '';
+        when = a.time || '';
+        canDel = can.manageSettings() || a.author === myName;
+      }
+      return `<article style="padding:10px 12px;border-radius:8px;background:var(--bg-subtle)">
+        <div class="row-between" style="flex-wrap:wrap;gap:6px">
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <strong style="font-size:13.5px">${esc(a.title)}</strong>
+            ${a.pinned ? `<span class="tag tag-amber">${esc(t('pinnedTag'))}</span>` : ''}
+          </div>
+          ${canDel ? `<button type="button" class="btn btn-danger btn-sm" data-delete-announcement="${esc(a.id)}">${esc(t('deleteAnnouncement'))}</button>` : ''}
+        </div>
+        ${a.body ? `<p style="margin:4px 0 0;font-size:13px;color:var(--text-secondary)">${esc(a.body)}</p>` : ''}
+        <div class="small muted" style="margin-top:4px">${esc(authorName)} · <bdi dir="ltr">${esc(when)}</bdi></div>
+      </article>`;
+    }).join('') : `<div class="small muted">${esc(t('noAnnouncementsYet'))}</div>`;
+    return `<section class="card card-pad" style="margin-bottom:16px">
+      <div class="section-heading">
+        <h2>${esc(t('announcementsTitle'))}</h2>
+        ${can.createAnnouncement() ? `<button type="button" class="btn btn-primary btn-sm" data-open-modal="announcement-modal">${esc(t('newAnnouncementBtn'))}</button>` : ''}
+      </div>
+      <div class="stack" style="gap:8px">${rows}</div>
+    </section>`;
+  }
+
   function renderOverview() {
     const mc = modeCfg();
     const tr = terms();
@@ -786,6 +843,8 @@
       <section class="kpi-grid">${kpis
         .map((k) => `<div class="card kpi-card"><div class="kpi-top"><span>${esc(k.label)}</span></div><div class="kpi-value">${esc(k.value)}</div><div class="kpi-meta">${k.meta}</div></div>`)
         .join('')}</section>
+
+      ${renderAnnouncements()}
 
       <div class="section-grid">
         <div>
@@ -1803,7 +1862,8 @@
   /* Insert/replace a just-created row locally so lists update instantly,
      before the full workspace reload finishes. */
   function upsertLiveRow(key, row, append = false) {
-    if (!row || !row.id || !Array.isArray(live.slice[key])) return;
+    if (!row || !row.id) return;
+    if (!Array.isArray(live.slice[key])) live.slice[key] = [];
     live.optimistic[key] = live.optimistic[key] || {};
     live.optimistic[key][row.id] = { row, append };
     const list = live.slice[key];
@@ -1982,7 +2042,7 @@
   document.getElementById('btn-auth-footer').addEventListener('click', async () => {
     await DB.signOut();
     live.session = null; live.orgs = []; live.activeOrgId = null; live.members = [];
-    live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [] };
+    live.slice = { containers: [], modules: [], lessons: [], progress: [], enrollments: [], assignments: [], submissions: [], attendance: [], fees: [], certificates: [], community: [], announcements: [] };
     showToast(t('signedOut'));
     render();
   });
@@ -2012,6 +2072,7 @@
       const target = openModalBtn.dataset.openModal;
       if (target === 'course-modal' && !can.createCourse()) return;
       if (target === 'lesson-modal' && !can.addLesson()) return;
+      if (target === 'announcement-modal' && !can.createAnnouncement()) return;
       if (target === 'auth-modal') { live.authError = ''; live.authNotice = ''; renderAuthModal(); }
       syncModalLabels();
       document.getElementById(target).classList.add('open');
@@ -2173,6 +2234,32 @@
         render();
         showToast(t('postDeleted'));
         await refreshLiveData();
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const delAnnBtn = e.target.closest('[data-delete-announcement]');
+    if (delAnnBtn) {
+      const annId = delAnnBtn.dataset.deleteAnnouncement;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          await DB.deleteAnnouncement(annId);
+          live.slice.announcements = (live.slice.announcements || []).filter((a) => a.id !== annId);
+          if (live.optimistic.announcements) delete live.optimistic.announcements[annId];
+          render();
+          showToast(t('announcementDeleted'));
+          await refreshLiveData();
+        } else {
+          const list = ms().data.announcements || [];
+          const item = list.find((a) => a.id === annId);
+          const myName = (window.PRISM_ROLES.find((r) => r.id === state.role) || {}).user;
+          if (!item || !(can.manageSettings() || item.author === myName)) return;
+          ms().data.announcements = list.filter((a) => a.id !== annId);
+          showToast(t('announcementDeleted'));
+          renderMain(); saveState();
+        }
       } catch (err) {
         showToast(err.message);
       }
@@ -2794,6 +2881,39 @@
         );
       } catch (err) {
         showToast(err.message);
+      }
+      return;
+    }
+
+    if (e.target.id === 'announcement-form') {
+      if (!can.createAnnouncement()) return;
+      const annTitle = document.getElementById('new-announcement-title').value.trim();
+      const annBody = document.getElementById('new-announcement-body').value.trim();
+      const annPinned = document.getElementById('new-announcement-pinned').checked;
+      if (!annTitle) return;
+      try {
+        if (isLiveAuthed() && activeOrg()) {
+          const created = await DB.createAnnouncement({
+            orgId: activeOrg().id, title: annTitle, body: annBody, pinned: annPinned,
+          });
+          e.target.reset();
+          document.getElementById('announcement-modal').classList.remove('open');
+          await refreshAfterCreate([['announcements', created]], t('announcementPublished'));
+        } else {
+          const roleObj = window.PRISM_ROLES.find((r) => r.id === state.role);
+          ms().data.announcements = ms().data.announcements || [];
+          ms().data.announcements.unshift({
+            id: `ann-${Date.now()}`, author: roleObj.user, authorRole: state.role,
+            title: annTitle, body: annBody, pinned: annPinned, time: 'Just now',
+            published_at: new Date().toISOString(),
+          });
+          e.target.reset();
+          document.getElementById('announcement-modal').classList.remove('open');
+          showToast(t('announcementPublished'));
+          renderMain(); saveState();
+        }
+      } catch (err) {
+        showToast(err.message === 'INVALID_ANNOUNCEMENT_TITLE' ? t('titleField') : err.message);
       }
       return;
     }

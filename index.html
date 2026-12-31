@@ -414,6 +414,34 @@
     </div>
   </div>
 
+  <!-- Create Announcement Modal (staff: owner/admin/teacher) -->
+  <div id="announcement-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="announcement-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="announcement-modal-title" class="modal-title">New Announcement</h2>
+        <button class="icon-btn" type="button" data-close-modal="announcement-modal" aria-label="Close">✕</button>
+      </div>
+      <form id="announcement-form" class="stack">
+        <div>
+          <label class="field-label" id="lbl-an-title" for="new-announcement-title">Title</label>
+          <input id="new-announcement-title" class="input" maxlength="180" required />
+        </div>
+        <div>
+          <label class="field-label" id="lbl-an-body" for="new-announcement-body">Message</label>
+          <textarea id="new-announcement-body" class="textarea"></textarea>
+        </div>
+        <label class="row" style="gap:8px;cursor:pointer">
+          <input id="new-announcement-pinned" type="checkbox" />
+          <span id="lbl-an-pinned">Pin to top</span>
+        </label>
+        <div class="row" style="justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn btn-secondary" id="btn-an-cancel" data-close-modal="announcement-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-an-submit">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Issue Certificate Modal -->
   <div id="cert-modal" class="backdrop" role="dialog" aria-modal="true" aria-labelledby="cert-modal-title">
     <div class="modal">

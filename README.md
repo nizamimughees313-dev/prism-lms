@@ -17,6 +17,7 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
 4. **Fees Ledger (`fee_records`):** Admin/owner creates fee records (`#fee-modal`) by entering a **major-unit amount** (e.g. `4900` = PKR 4,900) in the organization's ISO-4217 currency (PKR default); it is stored as **integer minor units** (never floats), verifies paid / marks pending; students see only their own records and submit a manual payment receipt (JazzCash/EasyPaisa/Raast/bank/cash + transaction reference + optional https receipt link) via the `submit_fee_receipt` SECURITY DEFINER RPC — status stays `pending` until an admin verifies, so students cannot mark themselves paid; teachers cannot read fees. **Live DB note:** run [`supabase/fee_receipt_rpc.sql`](./supabase/fee_receipt_rpc.sql) once in the Supabase SQL Editor (idempotent) before receipt submission works on an existing project; fresh installs get it from `schema.sql`.
 5. **Community Feed (`community_posts`):** Create, list (tag filter), and delete own posts (admin deletes any). Likes, replies, and XP leaderboard remain explicitly labeled as **Preview** (no backend columns in Phase 2B).
 6. **Certificates + Public `?verify=ID` View (`certificates` + `verify_certificate` RPC):** Issue certificates (`#cert-modal`), render real ISO QR SVGs pointing to `?verify=<ID>`, and verify publicly even while signed out via `verify_certificate(p_verify_id)` returning **only 5 fields**: `verify_id`, `holder_name`, `course_title`, `issued_at`, `is_valid`.
+7. **Announcements (`announcements`):** Shown on Overview, pinned first then newest. RLS: org members read; staff (owner/admin/teacher) write. UI create via `#announcement-modal` (title, message, pin toggle) for owner/admin/teacher, delete for author or admin/owner, students read-only; mock mode seeds 2 announcements per workspace mode.
 
 ### Verification Evidence (Separated Honestly by Environment)
 - **Live Supabase — `anon` security & RPC (re-verified in Phase 2B, Confirm email ON):**
@@ -44,7 +45,7 @@ Every read/write routes through `window.PrismDB` in [`db.js`](./db.js) — zero 
 ## Project Structure
 ```text
 prism-lms/
-├── index.html                    # Shell + Auth/Org/Invite/Course/Module/Lesson/Assignment/Fee/Cert modals
+├── index.html                    # Shell + Auth/Org/Invite/Course/Module/Lesson/Assignment/Fee/Receipt/Announcement/Cert modals
 ├── styles.css                    # System font stack, Light/Dark, RTL, responsive 390px+
 ├── supabase-config.js            # Live project URL + public anon key (never service_role!)
 ├── db.js                         # Unified PrismDB layer (Phase 2A + 2B CRUD + mock fallback)

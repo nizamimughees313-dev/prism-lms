@@ -468,7 +468,7 @@
     if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
     const [
       containersRes, modulesRes, lessonsRes, progressRes, enrollRes,
-      assignRes, subRes, attRes, feeRes, certRes, postRes,
+      assignRes, subRes, attRes, feeRes, certRes, postRes, annRes,
     ] = await Promise.all([
       client.from('containers').select('*').eq('organization_id', orgId).order('created_at', { ascending: false }),
       client.from('modules').select('*').eq('organization_id', orgId).order('position', { ascending: true }),
@@ -481,8 +481,9 @@
       client.from('fee_records').select('*').eq('organization_id', orgId).order('created_at', { ascending: false }),
       client.from('certificates').select('*').eq('organization_id', orgId).order('issued_at', { ascending: false }),
       client.from('community_posts').select('*').eq('organization_id', orgId).order('created_at', { ascending: false }),
+      client.from('announcements').select('*').eq('organization_id', orgId).order('pinned', { ascending: false }).order('published_at', { ascending: false }),
     ]);
-    for (const r of [containersRes, modulesRes, lessonsRes, progressRes, enrollRes, assignRes, subRes, attRes, feeRes, certRes, postRes]) {
+    for (const r of [containersRes, modulesRes, lessonsRes, progressRes, enrollRes, assignRes, subRes, attRes, feeRes, certRes, postRes, annRes]) {
       if (r.error) throw r.error;
     }
     return {
@@ -497,6 +498,7 @@
       fees: feeRes.data || [],
       certificates: certRes.data || [],
       community: postRes.data || [],
+      announcements: annRes.data || [],
     };
   }
 
@@ -775,6 +777,52 @@
     if (error) throw error;
   }
 
+  /* ---------------- Announcements (members read; owner/admin/teacher write) ---------------- */
+
+  async function listAnnouncements(orgId) {
+    if (!client) return [];
+    const { data, error } = await client
+      .from('announcements')
+      .select('*')
+      .eq('organization_id', orgId)
+      .order('pinned', { ascending: false })
+      .order('published_at', { ascending: false });
+    if (error) throw error;
+    return data || [];
+  }
+
+  async function createAnnouncement({ orgId, containerId = null, title, body = '', pinned = false } = {}) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const session = await getSession();
+    if (!session) throw new Error('AUTH_REQUIRED');
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle || cleanTitle.length > 180) throw new Error('INVALID_ANNOUNCEMENT_TITLE');
+    const { data, error } = await client
+      .from('announcements')
+      .insert({
+        organization_id: orgId,
+        container_id: containerId || null,
+        author_id: session.user.id,
+        title: cleanTitle,
+        body: String(body || '').trim(),
+        pinned: Boolean(pinned),
+        published_at: new Date().toISOString(),
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteAnnouncement(announcementId) {
+    if (!client) throw new Error('SUPABASE_NOT_CONFIGURED');
+    const { error } = await client
+      .from('announcements')
+      .delete()
+      .eq('id', announcementId);
+    if (error) throw error;
+  }
+
   /* ---------------- Phase 2B: Certificates & Public Verification ---------------- */
 
   function buildVerifyUrl(verifyId) {
@@ -875,6 +923,9 @@
     submitFeeReceipt,
     createCommunityPost,
     deleteCommunityPost,
+    listAnnouncements,
+    createAnnouncement,
+    deleteAnnouncement,
     buildVerifyUrl,
     issueCertificate,
     verifyCertificate,
