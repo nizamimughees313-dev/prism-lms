@@ -362,8 +362,8 @@
       : (state.lang === 'ur' ? roleObj.urduTitle : roleObj.title);
 
     const backendBtn = document.getElementById('backend-btn');
-    backendBtn.textContent = isLiveAuthed() ? t('backendLive') : t('backendMock');
-    backendBtn.style.color = isLiveAuthed() ? 'var(--success)' : 'var(--text-secondary)';
+    backendBtn.textContent = isLiveAuthed() ? t('backendLive') : (DB.isSupabaseMode() ? t('backendSignIn') : t('backendMock'));
+    backendBtn.style.color = isLiveAuthed() ? 'var(--success)' : (DB.isSupabaseMode() ? 'var(--primary)' : 'var(--text-secondary)');
 
     document.getElementById('lang-toggle').textContent = state.lang === 'en' ? 'اردو' : 'EN';
     document.getElementById('theme-toggle').innerHTML = state.theme === 'light' ? ICONS.moon : ICONS.sun;

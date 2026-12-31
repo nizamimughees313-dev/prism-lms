@@ -3820,13 +3820,13 @@ var qrcode = function() {
   <script>
 /* Prism LMS — Public Supabase Connection Config
  * SECURITY:
- *   - Paste ONLY your Supabase Project URL and public ANON key here.
+ *   - Contains ONLY the Supabase Project URL and public ANON key.
  *   - NEVER place a service_role key in frontend code.
- *   - Leave empty to run in offline Mock Mode (localStorage fallback).
+ *   - All data access is protected by Postgres Row Level Security (RLS).
  */
 window.PRISM_CONFIG = window.PRISM_CONFIG || {
-  supabaseUrl: '',
-  supabaseAnonKey: '',
+  supabaseUrl: 'https://rvnlvytuneosbmdhmwug.supabase.co',
+  supabaseAnonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJ2bmx2eXR1bmVvc2JtZGhtd3VnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg3MzMzMjAsImV4cCI6MjExNDMwOTMyMH0.HPmT1ojtOZs2Q8A-a5Ij97BOyg4Cj1Zcj4AwtEsD7G4',
 };
 
 </script>
@@ -4827,6 +4827,7 @@ window.PRISM_I18N = {
     localSaveNote: 'All edits persist locally per workspace mode in your browser (localStorage).',
     sampleDataNote: 'Sample course & people data stays in English.',
     backendMock: 'Mock Mode',
+    backendSignIn: 'Sign In (Live)',
     backendLive: 'Supabase Live',
     authTitle: 'Account & Supabase Connection',
     signInTab: 'Log In',
@@ -5030,6 +5031,7 @@ window.PRISM_I18N = {
     localSaveNote: 'تمام تبدیلیاں ہر موڈ کے لیے الگ براؤزر (localStorage) میں محفوظ رہتی ہیں۔',
     sampleDataNote: 'نمونہ کورسز اور افراد کے نام انگریزی میں ہیں۔',
     backendMock: 'موک موڈ',
+    backendSignIn: 'لاگ ان (لائیو)',
     backendLive: 'Supabase لائیو',
     authTitle: 'اکاؤنٹ اور Supabase کنکشن',
     signInTab: 'لاگ ان',
@@ -5811,8 +5813,8 @@ window.PRISM_MODE_DATA = {
       : (state.lang === 'ur' ? roleObj.urduTitle : roleObj.title);
 
     const backendBtn = document.getElementById('backend-btn');
-    backendBtn.textContent = isLiveAuthed() ? t('backendLive') : t('backendMock');
-    backendBtn.style.color = isLiveAuthed() ? 'var(--success)' : 'var(--text-secondary)';
+    backendBtn.textContent = isLiveAuthed() ? t('backendLive') : (DB.isSupabaseMode() ? t('backendSignIn') : t('backendMock'));
+    backendBtn.style.color = isLiveAuthed() ? 'var(--success)' : (DB.isSupabaseMode() ? 'var(--primary)' : 'var(--text-secondary)');
 
     document.getElementById('lang-toggle').textContent = state.lang === 'en' ? 'اردو' : 'EN';
     document.getElementById('theme-toggle').innerHTML = state.theme === 'light' ? ICONS.moon : ICONS.sun;
