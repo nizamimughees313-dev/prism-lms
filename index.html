@@ -37,7 +37,7 @@
         <button id="sidebar-close-btn" class="mobile-close-btn" type="button" aria-label="Close menu">✕</button>
       </div>
 
-      <div class="workspace-switcher-box">
+      <div class="workspace-switcher-box" id="workspace-switcher-box">
         <label for="mode-select" class="workspace-label" id="active-workspace-label">Active Workspace</label>
         <select id="mode-select" class="mode-select" aria-label="Switch workspace mode"></select>
 
@@ -81,7 +81,8 @@
         <div class="topbar-right">
           <div id="role-pills" class="role-pills" role="group" aria-label="Switch role"></div>
 
-          <a href="./landing.html" class="icon-btn" style="text-decoration:none" title="About Prism">About</a>
+          <button id="ui-mode-toggle" class="icon-btn ui-mode-toggle" type="button"></button>
+          <a href="./landing.html" id="about-link" class="icon-btn" style="text-decoration:none" title="About Prism">About</a>
           <button id="backend-btn" class="icon-btn" type="button" data-open-modal="auth-modal"></button>
           <button id="lang-toggle" class="icon-btn" type="button" title="Switch language / direction">اردو</button>
           <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Toggle theme"></button>

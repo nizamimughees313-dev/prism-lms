@@ -15,6 +15,9 @@
     timetable: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><circle cx="12" cy="15.5" r="3.2"/><path d="M12 13.8v1.7l1.2.8"/></svg>',
     reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/></svg>',
     settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
+    home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>',
+    people: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5"/><path d="M16 5.2a3.5 3.5 0 0 1 0 6.1M18.5 15.4c1.6.7 2.6 2.2 3 4.6"/></svg>',
+    more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>',
     sun: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
     moon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
   };
@@ -55,6 +58,8 @@
       lang: 'en',
       theme: 'light',
       view: 'overview',
+      uiMode: 'simple',
+      lessonToolsOpen: false,
       playerTab: 'notes',
       playerProgress: 38,
       playerPlaying: false,
@@ -163,6 +168,8 @@
       }
     });
     if (!window.PRISM_MODES[merged.mode]) merged.mode = 'school';
+    if (!['simple', 'advanced'].includes(merged.uiMode)) merged.uiMode = 'simple';
+    merged.lessonToolsOpen = Boolean(merged.lessonToolsOpen);
     return merged;
   }
 
@@ -204,6 +211,7 @@
   const terms = () => (state.lang === 'ur' ? modeCfg().urduTerms : modeCfg().terms);
   const t = (key) => (window.PRISM_I18N[state.lang] && window.PRISM_I18N[state.lang][key]) || window.PRISM_I18N.en[key] || key;
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  const isSimple = () => state.uiMode !== 'advanced';
 
   /* RBAC UI Guards (Server RLS enforces these on Postgres in live mode!) */
   const can = {
@@ -321,6 +329,7 @@
     document.documentElement.setAttribute('data-theme', state.theme);
     document.documentElement.setAttribute('dir', state.lang === 'ur' ? 'rtl' : 'ltr');
     document.documentElement.setAttribute('lang', state.lang);
+    document.documentElement.setAttribute('data-ui-mode', isSimple() ? 'simple' : 'advanced');
   }
 
   function syncModalLabels() {
@@ -523,6 +532,8 @@
       bb.textContent = t('loadingWorkspace');
       document.getElementById('lang-toggle').textContent = state.lang === 'en' ? 'اردو' : 'EN';
       document.getElementById('theme-toggle').innerHTML = state.theme === 'light' ? ICONS.moon : ICONS.sun;
+      const bootToggle = document.getElementById('ui-mode-toggle');
+      if (bootToggle) bootToggle.textContent = isSimple() ? t('allFeatures') : t('simpleMode');
       document.getElementById('sidebar-nav').innerHTML = '';
       return;
     }
@@ -531,20 +542,36 @@
       ? activeOrg().name
       : (state.lang === 'ur' ? mc.urduOrg : mc.orgName);
     document.getElementById('brand-org').textContent = orgTitle;
-    document.getElementById('active-workspace-label').textContent = t('activeNow');
+    document.getElementById('active-workspace-label').textContent = isSimple()
+      ? t(isLiveAuthed() ? 'yourWorkspace' : 'demoWorkspace')
+      : t('activeNow');
     document.getElementById('mobile-role-label').textContent = t('switchRole');
-    document.getElementById('search-placeholder').textContent = t('searchPlaceholder');
+    document.getElementById('search-placeholder').textContent = isSimple()
+      ? (state.lang === 'ur' ? 'تلاش کریں…' : 'Search…')
+      : t('searchPlaceholder');
 
     const modeSelect = document.getElementById('mode-select');
     const liveActions = document.getElementById('live-org-actions');
     const mobileRoleWrap = document.getElementById('mobile-role-wrap');
     const footerAuthBtn = document.getElementById('btn-auth-footer');
+    const workspaceBox = document.getElementById('workspace-switcher-box');
+    const uiToggle = document.getElementById('ui-mode-toggle');
+    if (uiToggle) {
+      uiToggle.textContent = isSimple() ? t('allFeatures') : t('simpleMode');
+      uiToggle.title = isSimple() ? t('allFeaturesDesc') : t('simpleModeDesc');
+      uiToggle.setAttribute('aria-pressed', String(!isSimple()));
+    }
+    const aboutLink = document.getElementById('about-link');
+    if (aboutLink) aboutLink.style.display = isSimple() ? 'none' : '';
+    if (workspaceBox) {
+      workspaceBox.style.display = isSimple() && (!isLiveAuthed() || live.orgs.length <= 1) ? 'none' : '';
+    }
 
     if (isLiveAuthed()) {
       modeSelect.innerHTML = live.orgs.length
         ? live.orgs.map((o) => `<option value="${o.id}" ${o.id === live.activeOrgId ? 'selected' : ''}>${esc(o.name)} (${esc(o.role)})</option>`).join('')
         : `<option value="">${esc(t('noOrgsYet'))}</option>`;
-      liveActions.style.display = 'flex';
+      liveActions.style.display = isSimple() ? 'none' : 'flex';
       document.getElementById('btn-open-invite').style.display = activeOrg() && can.manageSettings() ? 'inline-flex' : 'none';
       document.getElementById('role-pills').style.display = 'none';
       mobileRoleWrap.style.display = 'none';
@@ -555,8 +582,8 @@
         .map((md) => `<option value="${md.id}" ${md.id === state.mode ? 'selected' : ''}>${state.lang === 'ur' ? md.urduLabel : md.label}</option>`)
         .join('');
       liveActions.style.display = 'none';
-      document.getElementById('role-pills').style.display = '';
-      mobileRoleWrap.style.display = '';
+      document.getElementById('role-pills').style.display = isSimple() ? 'none' : '';
+      mobileRoleWrap.style.display = isSimple() ? 'none' : '';
       footerAuthBtn.style.display = 'none';
     }
 
@@ -576,7 +603,9 @@
       : (state.lang === 'ur' ? roleObj.urduTitle : roleObj.title);
 
     const backendBtn = document.getElementById('backend-btn');
-    backendBtn.textContent = isLiveAuthed() ? t('backendLive') : (DB.isSupabaseMode() ? t('backendSignIn') : t('backendMock'));
+    backendBtn.textContent = isSimple()
+      ? (isLiveAuthed() ? t('yourWorkspace') : t('startRealData'))
+      : (isLiveAuthed() ? t('backendLive') : (DB.isSupabaseMode() ? t('backendSignIn') : t('backendMock')));
     backendBtn.style.color = isLiveAuthed() ? 'var(--success)' : (DB.isSupabaseMode() ? 'var(--primary)' : 'var(--text-secondary)');
 
     document.getElementById('lang-toggle').textContent = state.lang === 'en' ? 'اردو' : 'EN';
@@ -594,7 +623,7 @@
         ? m.data.assignments.filter((a) => a.isMine && a.status === 'pending').length
         : m.data.assignments.filter((a) => a.status === 'pending').length);
 
-    const navItems = [
+    const allNavItems = [
       { id: 'overview', label: t('overview'), show: true },
       { id: 'player', label: t('player'), show: true },
       { id: 'assignments', label: tr.assignments, badge: pendingCount || '', show: true },
@@ -606,14 +635,27 @@
       { id: 'reports', label: t('reports'), show: true },
       { id: 'settings', label: t('settings'), show: can.manageSettings() },
     ];
+    const navItems = isSimple()
+      ? [
+          { id: 'overview', icon: 'home', label: t('home'), show: true },
+          { id: 'player', icon: 'player', label: tr.courses, show: true },
+          { id: 'assignments', icon: 'assignments', label: tr.assignments, badge: pendingCount || '', show: true },
+          { id: 'people', icon: 'people', label: tr.students, show: true },
+          { id: 'more', icon: 'more', label: t('more'), show: true },
+        ]
+      : allNavItems;
 
-    if (!navItems.find((n) => n.id === state.view && n.show)) state.view = 'overview';
+    const knownViews = allNavItems.concat([{ id: 'people', show: true }, { id: 'more', show: true }]);
+    if (!knownViews.find((n) => n.id === state.view && n.show)) state.view = 'overview';
+    const activeNavId = isSimple() && ['community', 'attendance', 'fees', 'certificates', 'timetable', 'reports', 'settings'].includes(state.view)
+      ? 'more'
+      : state.view;
 
     document.getElementById('sidebar-nav').innerHTML = navItems
       .filter((n) => n.show)
       .map(
-        (n) => `<button type="button" class="nav-item ${!live.publicVerifyOpen && state.view === n.id ? 'active' : ''}" data-view="${n.id}">
-          ${ICONS[n.id]}<span>${esc(n.label)}</span>
+        (n) => `<button type="button" class="nav-item ${!live.publicVerifyOpen && activeNavId === n.id ? 'active' : ''}" data-view="${n.id}">
+          ${ICONS[n.icon || n.id]}<span>${esc(n.label)}</span>
           ${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ''}
         </button>`
       )
@@ -859,6 +901,129 @@
     </section>`;
   }
 
+  function renderSimpleHome(ctx) {
+    const { mc, tr, courses, totalStudents, totalLessons, activeCourse, nextLesson, dispFirst, role, mods, courseCards } = ctx;
+    const liveMode = isLiveAuthed() && activeOrg();
+    const orgName = liveMode ? activeOrg().name : (state.lang === 'ur' ? mc.urduOrg : mc.orgName);
+
+    const runChoices = liveMode ? '' : `
+      <section class="simple-start-card card card-pad">
+        <div>
+          <h2>${esc(t('whatRunTitle'))}</h2>
+          <p>${esc(t('whatRunDesc'))}</p>
+        </div>
+        <div class="simple-choice-grid">
+          ${[
+            ['academy', t('runAcademy'), t('runAcademyDesc')],
+            ['creator', t('runOnline'), t('runOnlineDesc')],
+            ['school', t('runSchool'), t('runSchoolDesc')],
+          ].map(([id, title, desc]) => `
+            <button type="button" class="simple-choice ${state.mode === id ? 'active' : ''}" data-mode="${id}" aria-pressed="${state.mode === id}">
+              <strong>${esc(title)}</strong>
+              <span>${esc(desc)}</span>
+            </button>`).join('')}
+        </div>
+      </section>`;
+
+    const demoBanner = liveMode ? '' : `
+      <section class="simple-demo-banner" role="note">
+        <div>
+          <strong>${esc(t('demoBannerTitle'))}</strong>
+          <span>${esc(t('demoBannerDesc'))}</span>
+        </div>
+        <button type="button" class="btn btn-primary" data-open-modal="auth-modal">${esc(t('startRealData'))}</button>
+      </section>`;
+
+    const setupSteps = liveMode && role !== 'student' ? [
+      { label: t('stepOrg'), done: true },
+      { label: t('stepCourse'), done: courses.length > 0, action: can.createCourse() ? `<button type="button" class="btn btn-primary btn-sm" data-open-modal="course-modal">${esc(t('createFirstCourse'))}</button>` : '' },
+      { label: t('stepLesson'), done: totalLessons > 0, action: courses.length && can.addLesson() ? `<button type="button" class="btn btn-primary btn-sm" data-open-modal="lesson-modal">${esc(t('addFirstLesson'))}</button>` : '' },
+      { label: t('stepStudents'), done: totalStudents > 0, action: can.manageMembers() ? `<button type="button" class="btn btn-primary btn-sm" data-open-modal="invite-modal">${esc(t('inviteStudents'))}</button>` : '' },
+    ] : [];
+    const nextSetupIndex = setupSteps.findIndex((s) => !s.done);
+    const setupCard = setupSteps.length && nextSetupIndex >= 0 ? `
+      <section class="card card-pad simple-setup">
+        <div class="section-heading">
+          <div>
+            <h2>${esc(t('setupTitle'))}</h2>
+            <p class="small muted">${esc(t('setupDesc'))}</p>
+          </div>
+          <span class="tag tag-teal">${esc(t('nextStep'))} ${nextSetupIndex + 1}/4</span>
+        </div>
+        <ol class="simple-steps">
+          ${setupSteps.map((step, idx) => `
+            <li class="${step.done ? 'done' : idx === nextSetupIndex ? 'next' : ''}">
+              <span class="simple-step-dot" aria-hidden="true">${step.done ? '✓' : idx + 1}</span>
+              <span>${esc(step.label)}${step.done ? ` <small>· ${esc(t('doneStep'))}</small>` : ''}</span>
+              ${idx === nextSetupIndex ? step.action : ''}
+            </li>`).join('')}
+        </ol>
+      </section>` : '';
+
+    const actionCards = role === 'student'
+      ? [
+          { icon: 'player', title: t('continueLearning'), desc: nextLesson ? nextLesson.title : t('openCoursesDesc'), view: 'player' },
+          { icon: 'assignments', title: tr.assignments, desc: t('featureAssignmentsDesc'), view: 'assignments' },
+          mods.fees && can.viewFees()
+            ? { icon: 'fees', title: t('fees'), desc: t('openFeesDesc'), view: 'fees' }
+            : { icon: 'community', title: t('community'), desc: t('featureCommunityDesc'), view: 'community' },
+          mods.attendance
+            ? { icon: 'attendance', title: t('attendance'), desc: t('openAttendanceDesc'), view: 'attendance' }
+            : { icon: 'certificates', title: t('certificates'), desc: t('featureCertificatesDesc'), view: 'certificates' },
+        ]
+      : [
+          { icon: 'player', title: tr.courses, desc: `${courses.length} · ${totalLessons} ${tr.lessons}`, view: 'player' },
+          { icon: 'people', title: tr.students, desc: `${totalStudents} · ${t('openStudentsDesc')}`, view: 'people' },
+          mods.fees && can.viewFees()
+            ? { icon: 'fees', title: t('fees'), desc: t('openFeesDesc'), view: 'fees' }
+            : { icon: 'assignments', title: tr.assignments, desc: t('featureAssignmentsDesc'), view: 'assignments' },
+          mods.attendance
+            ? { icon: 'attendance', title: t('attendance'), desc: t('openAttendanceDesc'), view: 'attendance' }
+            : { icon: 'community', title: t('community'), desc: t('featureCommunityDesc'), view: 'community' },
+        ];
+
+    return `
+      <div class="page-header simple-page-header">
+        <div>
+          <h1 class="page-title">${esc(t('welcomeBack'))}, ${esc(dispFirst)}</h1>
+          <p class="page-subtitle">${esc(orgName)} · ${esc(t('simpleHomeDesc'))}</p>
+        </div>
+        <div class="header-actions">
+          ${can.createCourse() ? `<button type="button" class="btn btn-primary" data-open-modal="course-modal">+ ${esc(tr.catalogAction)}</button>` : ''}
+        </div>
+      </div>
+
+      ${demoBanner}
+      ${runChoices}
+      ${setupCard}
+
+      <section class="simple-action-grid" aria-label="${esc(t('home'))}">
+        ${actionCards.map((card) => `
+          <button type="button" class="simple-action-card" data-view="${card.view}">
+            <span class="simple-action-icon" aria-hidden="true">${ICONS[card.icon]}</span>
+            <strong>${esc(card.title)}</strong>
+            <span>${esc(card.desc)}</span>
+          </button>`).join('')}
+      </section>
+
+      ${activeCourse && nextLesson ? `<section class="card card-pad simple-continue">
+        <div>
+          <div class="small muted">${esc(t('continueLearning'))}</div>
+          <strong>${esc(nextLesson.title)}</strong>
+          <div class="small muted">${esc(activeCourse.title)} · ${esc(nextLesson.duration)}</div>
+        </div>
+        <button type="button" class="btn btn-primary" data-jump-player="${activeCourse.id}:${nextLesson.id}">${esc(t('resume'))}</button>
+      </section>` : ''}
+
+      <div class="section-heading simple-courses-heading">
+        <h2>${esc(tr.courses)}</h2>
+        <button type="button" class="btn btn-secondary btn-sm" data-view="more">${esc(t('more'))}</button>
+      </div>
+      <div class="course-grid">${courseCards}</div>
+      ${renderAnnouncements()}
+    `;
+  }
+
   function renderOverview() {
     const mc = modeCfg();
     const tr = terms();
@@ -942,6 +1107,13 @@
     const dispFirst = isLiveAuthed()
       ? (((live.profile && live.profile.full_name) || live.session.user.email).split(/[\s@]/)[0])
       : roleObj.user.split(' ')[0];
+
+    if (isSimple()) {
+      return renderSimpleHome({
+        mc, tr, courses, totalStudents, totalLessons,
+        activeCourse, nextLesson, dispFirst, role, mods, courseCards,
+      });
+    }
 
     const rightPanelLiveProgress = () => {
       if (!isLiveAuthed()) return '';
@@ -1563,6 +1735,7 @@
           </div>
         </div>`;
 
+    const showLessonTools = !isSimple() || state.lessonToolsOpen || ['ai', 'quiz', 'resources'].includes(state.playerTab);
     return `
       <div class="page-header">
         <div>
@@ -1612,10 +1785,11 @@
         <div class="card" style="overflow:hidden">
           <div class="tabs">
             <button type="button" class="tab-btn ${state.playerTab === 'notes' ? 'active' : ''}" data-player-tab="notes">${esc(t('notes'))} (${notes.length})</button>
-            ${mods.aiTutor ? `<button type="button" class="tab-btn ${state.playerTab === 'ai' ? 'active' : ''}" data-player-tab="ai">${esc(t('aiTutor'))}</button>` : ''}
             <button type="button" class="tab-btn ${state.playerTab === 'qa' ? 'active' : ''}" data-player-tab="qa">${esc(t('qa'))} (${qaList.length})</button>
-            <button type="button" class="tab-btn ${state.playerTab === 'quiz' ? 'active' : ''}" data-player-tab="quiz">${esc(t('quizTab'))} (${quizList.length})</button>
-            <button type="button" class="tab-btn ${state.playerTab === 'resources' ? 'active' : ''}" data-player-tab="resources">${esc(t('resources'))} (${resourceList.length})</button>
+            ${showLessonTools && mods.aiTutor ? `<button type="button" class="tab-btn ${state.playerTab === 'ai' ? 'active' : ''}" data-player-tab="ai">${esc(t('aiTutor'))}</button>` : ''}
+            ${showLessonTools ? `<button type="button" class="tab-btn ${state.playerTab === 'quiz' ? 'active' : ''}" data-player-tab="quiz">${esc(t('quizTab'))} (${quizList.length})</button>` : ''}
+            ${showLessonTools ? `<button type="button" class="tab-btn ${state.playerTab === 'resources' ? 'active' : ''}" data-player-tab="resources">${esc(t('resources'))} (${resourceList.length})</button>` : ''}
+            ${isSimple() ? `<button type="button" class="tab-btn" data-lesson-tools-toggle aria-expanded="${showLessonTools}">${esc(showLessonTools ? t('lessTools') : t('moreTools'))}</button>` : ''}
           </div>
           <div class="card-pad">${tabContent()}</div>
         </div>
@@ -2404,7 +2578,7 @@
       .catch(() => { live.membersError = true; live.membersOrgId = orgId; })
       .finally(() => {
         live.membersLoading = false;
-        if (state.view === 'settings') renderMain();
+        if (['settings', 'people'].includes(state.view)) renderMain();
       });
   }
 
@@ -2892,6 +3066,104 @@
     </section>`;
   }
 
+  function renderPeople() {
+    const tr = terms();
+    const liveMode = isLiveAuthed() && activeOrg();
+    const header = `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${esc(tr.students)}</h1>
+          <p class="page-subtitle">${esc(can.manageMembers() ? t('peopleDesc') : t('peopleReadOnlyDesc'))}</p>
+        </div>
+        <div class="header-actions">
+          ${liveMode && can.manageMembers() ? `<button type="button" class="btn btn-primary" data-open-modal="invite-modal">${esc(t('inviteStudents'))}</button>` : ''}
+        </div>
+      </div>`;
+
+    if (can.manageMembers()) return `${header}${renderMembersSection()}`;
+
+    const people = liveMode
+      ? (live.members || []).map((mb) => ({
+          name: mb.full_name || mb.email || '',
+          role: mb.role,
+          status: mb.status || 'active',
+        }))
+      : (ms().data.members || []).map((mb) => ({
+          name: mb.name || mb.email || '',
+          role: mb.role,
+          status: mb.status || 'active',
+        }));
+
+    return `${header}
+      <section class="card" style="overflow:hidden">
+        ${people.length ? people.map((person) => `
+          <div class="switch-row">
+            <div class="row" style="gap:10px;min-width:0">
+              <span class="avatar" aria-hidden="true">${esc(String(person.name || '?').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase())}</span>
+              <div style="min-width:0">
+                <div style="font-weight:600;font-size:13.5px">${esc(person.name)}</div>
+                <div class="small muted">${esc(memberRoleLabel(person.role))}</div>
+              </div>
+            </div>
+            <span class="tag ${person.status === 'active' ? 'tag-success' : 'tag-amber'}">${esc(memberStatusLabel(person.status))}</span>
+          </div>`).join('')
+        : `<div class="card-pad muted">${esc(t('noMembersYet'))}</div>`}
+      </section>`;
+  }
+
+  function renderMore() {
+    const tr = terms();
+    const mods = effectiveModules();
+    const features = [
+      { id: 'assignments', icon: 'assignments', title: tr.assignments, desc: t('featureAssignmentsDesc'), show: true },
+      { id: 'community', icon: 'community', title: t('community'), desc: t('featureCommunityDesc'), show: mods.community },
+      { id: 'attendance', icon: 'attendance', title: t('attendance'), desc: t('openAttendanceDesc'), show: mods.attendance },
+      { id: 'fees', icon: 'fees', title: t('fees'), desc: t('openFeesDesc'), show: mods.fees && can.viewFees() },
+      { id: 'certificates', icon: 'certificates', title: t('certificates'), desc: t('featureCertificatesDesc'), show: mods.certificates },
+      { id: 'timetable', icon: 'timetable', title: t('timetable'), desc: t('featureTimetableDesc'), show: mods.timetable !== false },
+      { id: 'reports', icon: 'reports', title: t('reports'), desc: t('featureReportsDesc'), show: true },
+      { id: 'people', icon: 'people', title: tr.students, desc: t('peopleDesc'), show: true },
+      { id: 'settings', icon: 'settings', title: t('settings'), desc: t('featureSettingsDesc'), show: can.manageSettings() },
+    ].filter((f) => f.show);
+
+    const demoControls = isLiveAuthed() ? '' : `
+      <section class="card card-pad stack" style="margin-top:16px">
+        <div>
+          <h2 style="margin:0;font-size:16px">${esc(t('demoControls'))}</h2>
+          <p class="small muted" style="margin:4px 0 0">${esc(t('demoControlsDesc'))}</p>
+        </div>
+        <div class="mode-strip" style="margin:0">
+          ${Object.values(window.PRISM_MODES).map((md) => `<button type="button" class="mode-chip ${state.mode === md.id ? 'active' : ''}" data-mode="${md.id}">${esc(state.lang === 'ur' ? md.urduShort : md.shortLabel)}</button>`).join('')}
+        </div>
+        <div class="mode-strip" style="margin:0">
+          ${window.PRISM_ROLES.map((r) => `<button type="button" class="mode-chip ${state.role === r.id ? 'active' : ''}" data-role="${r.id}">${esc(state.lang === 'ur' ? r.urdu : r.label)}</button>`).join('')}
+        </div>
+      </section>`;
+
+    return `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${esc(t('moreTitle'))}</h1>
+          <p class="page-subtitle">${esc(t('moreDesc'))}</p>
+        </div>
+        <div class="header-actions">
+          ${isLiveAuthed() && can.manageSettings() ? `<button type="button" class="btn btn-secondary" data-open-modal="org-modal">${esc(t('createOrgBtn'))}</button>` : ''}
+          <button type="button" class="btn ${isSimple() ? 'btn-primary' : 'btn-secondary'}" data-ui-mode-toggle>${esc(isSimple() ? t('allFeatures') : t('simpleMode'))}</button>
+        </div>
+      </div>
+
+      <section class="simple-action-grid">
+        ${features.map((f) => `
+          <button type="button" class="simple-action-card" data-view="${f.id}">
+            <span class="simple-action-icon" aria-hidden="true">${ICONS[f.icon]}</span>
+            <strong>${esc(f.title)}</strong>
+            <span>${esc(f.desc)}</span>
+          </button>`).join('')}
+      </section>
+      ${demoControls}
+    `;
+  }
+
   function renderSettings() {
     if (!can.manageSettings()) return renderRestricted();
     const mc = modeCfg();
@@ -2970,6 +3242,8 @@
       case 'certificates': main.innerHTML = renderCertificates(); break;
       case 'timetable': main.innerHTML = renderTimetable(); break;
       case 'reports': main.innerHTML = renderReports(); break;
+      case 'people': main.innerHTML = renderPeople(); break;
+      case 'more': main.innerHTML = renderMore(); break;
       case 'settings': main.innerHTML = renderSettings(); break;
       default: main.innerHTML = renderOverview(); break;
     }
@@ -3168,6 +3442,16 @@
     render();
   }
 
+  function toggleUiMode() {
+    state.uiMode = isSimple() ? 'advanced' : 'simple';
+    if (isSimple() && ['community', 'attendance', 'fees', 'certificates', 'timetable', 'reports', 'settings'].includes(state.view)) {
+      state.view = 'more';
+    }
+    closeSidebar();
+    showToast(isSimple() ? t('simpleMode') : t('allFeatures'));
+    render();
+  }
+
   function closeSidebar() {
     document.getElementById('sidebar').classList.remove('open');
     document.getElementById('sidebar-backdrop').classList.remove('open');
@@ -3207,6 +3491,7 @@
   });
   document.getElementById('lang-toggle').addEventListener('click', () => { state.lang = state.lang === 'en' ? 'ur' : 'en'; showToast(state.lang === 'ur' ? 'اردو (RTL)' : 'English (LTR)'); render(); });
   document.getElementById('theme-toggle').addEventListener('click', () => { state.theme = state.theme === 'light' ? 'dark' : 'light'; render(); });
+  document.getElementById('ui-mode-toggle').addEventListener('click', toggleUiMode);
 
   document.addEventListener('keydown', (e) => {
     const cmdOpen = document.getElementById('cmd-modal').classList.contains('open');
@@ -3339,6 +3624,17 @@
     if (lessonBtn && lessonBtn.dataset.selectLesson) {
       ms().activeLessonId = lessonBtn.dataset.selectLesson;
       state.playerProgress = 18; state.playerPlaying = false; clearInterval(playTimer); render(); return;
+    }
+
+    if (e.target.closest('[data-ui-mode-toggle]')) { toggleUiMode(); return; }
+
+    if (e.target.closest('[data-lesson-tools-toggle]')) {
+      const toolsVisible = state.lessonToolsOpen || ['ai', 'quiz', 'resources'].includes(state.playerTab);
+      state.lessonToolsOpen = !toolsVisible;
+      if (!state.lessonToolsOpen && ['ai', 'quiz', 'resources'].includes(state.playerTab)) state.playerTab = 'notes';
+      renderMain();
+      saveState();
+      return;
     }
 
     const tabBtn = e.target.closest('[data-player-tab]');
