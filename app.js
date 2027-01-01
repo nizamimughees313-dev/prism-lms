@@ -917,6 +917,7 @@
             ['academy', t('runAcademy'), t('runAcademyDesc')],
             ['creator', t('runOnline'), t('runOnlineDesc')],
             ['school', t('runSchool'), t('runSchoolDesc')],
+            ['corporate', t('runCompany'), t('runCompanyDesc')],
           ].map(([id, title, desc]) => `
             <button type="button" class="simple-choice ${state.mode === id ? 'active' : ''}" data-mode="${id}" aria-pressed="${state.mode === id}">
               <strong>${esc(title)}</strong>

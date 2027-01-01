@@ -1230,7 +1230,7 @@ tr:last-child td { border-bottom: none; }
 
 .simple-choice-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -1413,6 +1413,7 @@ tr:last-child td { border-bottom: none; }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .section-grid, .player-layout { grid-template-columns: 1fr; }
   .simple-action-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .simple-choice-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 820px) {
