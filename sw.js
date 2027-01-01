@@ -7,7 +7,7 @@
  */
 'use strict';
 
-var CACHE_VERSION = 'prism-shell-v4';
+var CACHE_VERSION = 'prism-shell-v5';
 
 var APP_SHELL = [
   './',
@@ -63,9 +63,10 @@ self.addEventListener('fetch', function (event) {
   try { url = new URL(request.url); } catch (e) { return; }
   if (isNeverCache(request, url)) return; // default network behaviour
 
-  if (request.mode === 'navigate') {
-    // Network-first for pages so deploys land immediately; cached shell
-    // (requested page, else index) only when offline.
+  var isShellCode = /\.(?:html|css|js|webmanifest)$/.test(url.pathname);
+  if (request.mode === 'navigate' || isShellCode) {
+    // Network-first for pages and shell code so deploys land immediately;
+    // cached shell (requested file/page, else index) only when offline.
     event.respondWith(
       fetch(request)
         .then(function (response) {

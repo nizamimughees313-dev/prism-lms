@@ -582,7 +582,9 @@
     // file://, in insecure contexts, or where unsupported).
     if ('serviceWorker' in navigator && /^https?:$/.test(window.location.protocol)) {
       window.addEventListener('load', function () {
-        navigator.serviceWorker.register('./sw.js').catch(function () { /* offline shell is best-effort */ });
+        navigator.serviceWorker.register('./sw.js').then(function (reg) {
+          if (reg && reg.update) reg.update();
+        }).catch(function () { /* offline shell is best-effort */ });
       });
     }
   </script>
