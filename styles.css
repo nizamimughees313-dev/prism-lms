@@ -1182,6 +1182,20 @@ tr:last-child td { border-bottom: none; }
   font-size: 14px;
 }
 
+/* Simple screens: advanced extras stay one tap away, not in the way. */
+.simple-details > summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 15px;
+  list-style-position: outside;
+}
+.simple-details > summary:hover { color: var(--primary); }
+[data-ui-mode="simple"] .community-filters,
+[data-ui-mode="simple"] .community-tag-select,
+[data-ui-mode="simple"] .fees-extra-kpi {
+  display: none;
+}
+
 .simple-page-header {
   margin-bottom: 16px;
 }

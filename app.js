@@ -59,6 +59,7 @@
       theme: 'light',
       view: 'overview',
       uiMode: 'simple',
+      simpleTypeChosen: false,
       lessonToolsOpen: false,
       playerTab: 'notes',
       playerProgress: 38,
@@ -170,6 +171,7 @@
     if (!window.PRISM_MODES[merged.mode]) merged.mode = 'school';
     if (!['simple', 'advanced'].includes(merged.uiMode)) merged.uiMode = 'simple';
     merged.lessonToolsOpen = Boolean(merged.lessonToolsOpen);
+    merged.simpleTypeChosen = Boolean(merged.simpleTypeChosen);
     return merged;
   }
 
@@ -638,18 +640,20 @@
     const navItems = isSimple()
       ? [
           { id: 'overview', icon: 'home', label: t('home'), show: true },
-          { id: 'player', icon: 'player', label: tr.courses, show: true },
+          { id: 'courses', icon: 'player', label: tr.courses, show: true },
           { id: 'assignments', icon: 'assignments', label: tr.assignments, badge: pendingCount || '', show: true },
           { id: 'people', icon: 'people', label: tr.students, show: true },
           { id: 'more', icon: 'more', label: t('more'), show: true },
         ]
       : allNavItems;
 
-    const knownViews = allNavItems.concat([{ id: 'people', show: true }, { id: 'more', show: true }]);
+    const knownViews = allNavItems.concat([{ id: 'people', show: true }, { id: 'more', show: true }, { id: 'courses', show: true }]);
     if (!knownViews.find((n) => n.id === state.view && n.show)) state.view = 'overview';
     const activeNavId = isSimple() && ['community', 'attendance', 'fees', 'certificates', 'timetable', 'reports', 'settings'].includes(state.view)
       ? 'more'
-      : state.view;
+      : isSimple() && state.view === 'player'
+        ? 'courses'
+        : state.view;
 
     document.getElementById('sidebar-nav').innerHTML = navItems
       .filter((n) => n.show)
@@ -906,7 +910,7 @@
     const liveMode = isLiveAuthed() && activeOrg();
     const orgName = liveMode ? activeOrg().name : (state.lang === 'ur' ? mc.urduOrg : mc.orgName);
 
-    const runChoices = liveMode ? '' : `
+    const runChoices = liveMode || state.simpleTypeChosen ? '' : `
       <section class="simple-start-card card card-pad">
         <div>
           <h2>${esc(t('whatRunTitle'))}</h2>
@@ -932,7 +936,10 @@
           <strong>${esc(t('demoBannerTitle'))}</strong>
           <span>${esc(t('demoBannerDesc'))}</span>
         </div>
-        <button type="button" class="btn btn-primary" data-open-modal="auth-modal">${esc(t('startRealData'))}</button>
+        <span class="row" style="gap:8px;flex-wrap:wrap">
+          ${state.simpleTypeChosen ? `<button type="button" class="btn btn-secondary" data-view="more">${esc(t('changeType'))}</button>` : ''}
+          <button type="button" class="btn btn-primary" data-open-modal="auth-modal">${esc(t('startRealData'))}</button>
+        </span>
       </section>`;
 
     const setupSteps = liveMode && role !== 'student' ? [
@@ -973,7 +980,7 @@
             : { icon: 'certificates', title: t('certificates'), desc: t('featureCertificatesDesc'), view: 'certificates' },
         ]
       : [
-          { icon: 'player', title: tr.courses, desc: `${courses.length} · ${totalLessons} ${tr.lessons}`, view: 'player' },
+          { icon: 'player', title: tr.courses, desc: `${courses.length} · ${totalLessons} ${tr.lessons}`, view: 'courses' },
           { icon: 'people', title: tr.students, desc: `${totalStudents} · ${t('openStudentsDesc')}`, view: 'people' },
           mods.fees && can.viewFees()
             ? { icon: 'fees', title: t('fees'), desc: t('openFeesDesc'), view: 'fees' }
@@ -1016,11 +1023,6 @@
         <button type="button" class="btn btn-primary" data-jump-player="${activeCourse.id}:${nextLesson.id}">${esc(t('resume'))}</button>
       </section>` : ''}
 
-      <div class="section-heading simple-courses-heading">
-        <h2>${esc(tr.courses)}</h2>
-        <button type="button" class="btn btn-secondary btn-sm" data-view="more">${esc(t('more'))}</button>
-      </div>
-      <div class="course-grid">${courseCards}</div>
       ${renderAnnouncements()}
     `;
   }
@@ -1395,6 +1397,43 @@
     wrap.innerHTML = quizQuestionBlockHtml(0) + quizQuestionBlockHtml(1);
   }
 
+  function renderCourses() {
+    const tr = terms();
+    const courses = getActiveCoursesList();
+    return `
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">${esc(tr.courses)}</h1>
+          <p class="page-subtitle">${esc(t('coursesSimpleDesc'))}</p>
+        </div>
+        <div class="header-actions">
+          ${can.createCourse() ? `<button type="button" class="btn btn-primary" data-open-modal="course-modal">+ ${esc(tr.catalogAction)}</button>` : ''}
+        </div>
+      </div>
+      ${courses.length ? `<div class="course-grid">${courses.map((c) => {
+        const pct = courseProgress(c);
+        return `<article class="card course-card">
+          <div class="course-banner ${esc(c.accent)}"></div>
+          <div class="course-body">
+            <h3 class="course-title">${esc(c.title)}</h3>
+            <p class="course-desc">${esc(c.description)}</p>
+            <div class="progress-row">
+              <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+              <span class="progress-pct">${pct}%</span>
+            </div>
+          </div>
+          <div class="course-foot">
+            <span>${c.lessons.length} ${esc(tr.lessons)} · ${c.enrolled} ${esc(tr.students)}</span>
+            <button type="button" class="btn btn-primary btn-sm" data-open-course="${esc(c.id)}">${esc(t('open'))}</button>
+          </div>
+        </article>`;
+      }).join('')}</div>` : `<div class="card card-pad stack">
+        <p class="muted" style="margin:0">${esc(t('noMatches'))}</p>
+        ${can.createCourse() ? `<button type="button" class="btn btn-primary" data-open-modal="course-modal">+ ${esc(tr.catalogAction)}</button>` : ''}
+      </div>`}
+    `;
+  }
+
   function renderPlayer() {
     const tr = terms();
     const m = ms();
@@ -1744,10 +1783,12 @@
           <p class="page-subtitle">${esc(course.code)} · ${courseProgress(course)}% ${esc(t('completed'))} ${course.isLive ? `· <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span>` : ''}</p>
         </div>
         <div class="header-actions">
-          <select id="player-course-select" class="select" style="width:auto;min-width:170px">
+          ${isSimple()
+            ? `<button type="button" class="btn btn-secondary" data-view="courses">← ${esc(t('backToList'))}</button>`
+            : `<select id="player-course-select" class="select" style="width:auto;min-width:170px">
             ${courses.map((c) => `<option value="${c.id}" ${c.id === course.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
-          </select>
-          ${isLiveAuthed() && can.addLesson() ? `<button type="button" class="btn btn-secondary" data-open-modal="module-modal">+ ${esc(t('addModule'))}</button>` : ''}
+          </select>`}
+          ${!isSimple() && isLiveAuthed() && can.addLesson() ? `<button type="button" class="btn btn-secondary" data-open-modal="module-modal">+ ${esc(t('addModule'))}</button>` : ''}
           ${can.addLesson() ? `<button type="button" class="btn btn-secondary" data-open-modal="lesson-modal">+ ${esc(t('addLesson'))}</button>` : ''}
         </div>
       </div>
@@ -1777,10 +1818,13 @@
             </div>
           </div>` : ''}
 
-          <div class="card card-pad">
+          ${isSimple() ? `<details class="card card-pad simple-details">
+            <summary>${esc(t('lessonsListTitle'))} (${course.lessons.length})</summary>
+            <div style="margin-top:10px">${renderSyllabus(course, lesson.id)}</div>
+          </details>` : `<div class="card card-pad">
             <h2 style="font-size:15px;margin:0 0 6px">${esc(tr.course)} ${esc(t('syllabusTitle'))}</h2>
             ${renderSyllabus(course, lesson.id)}
-          </div>
+          </div>`}
         </div>
 
         <div class="card" style="overflow:hidden">
@@ -1904,7 +1948,7 @@
       return `
         <div class="page-header">
           <div>
-            <h1 class="page-title">${esc(tr.assignments)} ${isGrader ? '· Fast Grader' : ''} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1>
+            <h1 class="page-title">${esc(tr.assignments)} ${isGrader && !isSimple() ? '· Fast Grader' : ''} <span class="tag tag-success">${esc(t('liveSliceBadge'))}</span></h1>
             <p class="page-subtitle">${esc(isGrader ? t('fastGraderSub') : t('studentAssignSub'))}</p>
           </div>
           ${isGrader ? `<div class="header-actions"><button type="button" class="btn btn-primary" data-open-modal="assignment-modal">${esc(t('newAssignmentBtn'))}</button></div>` : ''}
@@ -1973,7 +2017,7 @@
     return `
       <div class="page-header">
         <div>
-          <h1 class="page-title">${esc(tr.assignments)} ${isGrader ? '· Fast Grader' : ''}</h1>
+          <h1 class="page-title">${esc(tr.assignments)} ${isGrader && !isSimple() ? '· Fast Grader' : ''}</h1>
           <p class="page-subtitle">${esc(isGrader ? t('fastGraderSub') : t('studentAssignSub'))}</p>
         </div>
       </div>
@@ -2110,7 +2154,7 @@
             <form id="post-form" class="card card-pad stack">
               <div class="form-grid">
                 <input id="post-title" class="input" required placeholder="${esc(t('postHeadlinePlaceholder'))}" />
-                <select id="post-tag" class="select">
+                <select id="post-tag" class="select community-tag-select">
                   <option value="Discussion">${esc(t('discussion'))}</option>
                   <option value="Showcase">${esc(t('showcase'))}</option>
                   <option value="Announcement">${esc(t('announcement'))}</option>
@@ -2119,7 +2163,7 @@
               </div>
               <textarea id="post-body" class="textarea" required placeholder="${esc(t('postDetailsPlaceholder'))}"></textarea>
               <div class="row-between" style="flex-wrap:wrap">
-                <div class="row" style="flex-wrap:wrap;gap:6px">
+                <div class="row community-filters" style="flex-wrap:wrap;gap:6px">
                   ${tags.map((tg) => `<button type="button" class="mode-chip ${state.communityFilter === tg ? 'active' : ''}" data-community-filter="${tg}">${esc(tagLabel(tg))}</button>`).join('')}
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm">${esc(t('publishPost'))}</button>
@@ -2192,7 +2236,7 @@
           <form id="post-form" class="card card-pad stack">
             <div class="form-grid">
               <input id="post-title" class="input" required placeholder="${esc(t('postHeadlinePlaceholder'))}" />
-              <select id="post-tag" class="select">
+              <select id="post-tag" class="select community-tag-select">
                 <option value="Showcase">${esc(t('showcase'))}</option>
                 <option value="Announcement">${esc(t('announcement'))}</option>
                 <option value="Resource">${esc(t('resource'))}</option>
@@ -2201,7 +2245,7 @@
             </div>
             <textarea id="post-body" class="textarea" required placeholder="${esc(t('postDetailsPlaceholder'))}"></textarea>
             <div class="row-between" style="flex-wrap:wrap">
-              <div class="row" style="flex-wrap:wrap;gap:6px">
+              <div class="row community-filters" style="flex-wrap:wrap;gap:6px">
                 ${tags.map((tg) => `<button type="button" class="mode-chip ${state.communityFilter === tg ? 'active' : ''}" data-community-filter="${tg}">${esc(tagLabel(tg))}</button>`).join('')}
               </div>
               <button type="submit" class="btn btn-primary btn-sm">${esc(t('publishPost'))}</button>
@@ -2422,7 +2466,7 @@
           <div class="card kpi-card"><div class="kpi-top">${esc(t('expectedTotal'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(totalsFor(null))}</bdi></div><div class="kpi-meta">${esc(t('totalRecords'))}: ${list.length}</div></div>
           <div class="card kpi-card"><div class="kpi-top">${esc(t('collected'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(totalsFor('paid'))}</bdi></div><div class="kpi-meta">${esc(t('verifiedReceipts'))}</div></div>
           <div class="card kpi-card"><div class="kpi-top">${esc(t('pendingTotal'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(totalsFor('pending'))}</bdi></div><div class="kpi-meta">${esc(t('awaitingConfirm'))}</div></div>
-          <div class="card kpi-card"><div class="kpi-top">${esc(t('totalRecords'))}</div><div class="kpi-value">${list.length}</div><div class="kpi-meta">${esc(tr.students)}</div></div>
+          <div class="card kpi-card fees-extra-kpi"><div class="kpi-top">${esc(t('totalRecords'))}</div><div class="kpi-value">${list.length}</div><div class="kpi-meta">${esc(tr.students)}</div></div>
         </section>
         <div class="card" style="overflow:hidden">
           <div class="swipe-hint">${esc(t('swipeHint'))}</div>
@@ -2462,7 +2506,7 @@
         <div class="card kpi-card"><div class="kpi-top">${esc(t('expectedTotal'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(expectedMinor, currency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('totalRecords'))}: ${list.length}</div></div>
         <div class="card kpi-card"><div class="kpi-top">${esc(t('collected'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(collectedMinor, currency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('verifiedReceipts'))}</div></div>
         <div class="card kpi-card"><div class="kpi-top">${esc(t('pendingTotal'))}</div><div class="kpi-value"><bdi dir="ltr">${esc(DB.formatMoney(pendingMinor, currency, state.lang))}</bdi></div><div class="kpi-meta">${esc(t('awaitingConfirm'))}</div></div>
-        <div class="card kpi-card"><div class="kpi-top">${esc(t('totalRecords'))}</div><div class="kpi-value">${list.length}</div><div class="kpi-meta">${esc(tr.students)}</div></div>
+        <div class="card kpi-card fees-extra-kpi"><div class="kpi-top">${esc(t('totalRecords'))}</div><div class="kpi-value">${list.length}</div><div class="kpi-meta">${esc(tr.students)}</div></div>
       </section>
       <div class="card" style="overflow:hidden">
         <div class="swipe-hint">${esc(t('swipeHint'))}</div>
@@ -2832,7 +2876,10 @@
             </tr>`).join('')}</tbody>
           </table></div>` : `<div class="small muted">${esc(t('noPendingInvitations'))}</div>`}
         </div>`}
-        ${renderBulkInvite()}
+        ${isSimple() ? `<details class="simple-details">
+          <summary>${esc(t('bulkInviteTitle'))}</summary>
+          ${renderBulkInvite()}
+        </details>` : renderBulkInvite()}
       </div>
     `;
   }
@@ -3128,18 +3175,16 @@
     ].filter((f) => f.show);
 
     const demoControls = isLiveAuthed() ? '' : `
-      <section class="card card-pad stack" style="margin-top:16px">
-        <div>
-          <h2 style="margin:0;font-size:16px">${esc(t('demoControls'))}</h2>
-          <p class="small muted" style="margin:4px 0 0">${esc(t('demoControlsDesc'))}</p>
-        </div>
+      <details class="card card-pad simple-details" style="margin-top:16px">
+        <summary>${esc(t('demoControls'))}</summary>
+        <p class="small muted" style="margin:8px 0 12px">${esc(t('demoControlsDesc'))}</p>
         <div class="mode-strip" style="margin:0">
           ${Object.values(window.PRISM_MODES).map((md) => `<button type="button" class="mode-chip ${state.mode === md.id ? 'active' : ''}" data-mode="${md.id}">${esc(state.lang === 'ur' ? md.urduShort : md.shortLabel)}</button>`).join('')}
         </div>
-        <div class="mode-strip" style="margin:0">
+        <div class="mode-strip" style="margin:10px 0 0">
           ${window.PRISM_ROLES.map((r) => `<button type="button" class="mode-chip ${state.role === r.id ? 'active' : ''}" data-role="${r.id}">${esc(state.lang === 'ur' ? r.urdu : r.label)}</button>`).join('')}
         </div>
-      </section>`;
+      </details>`;
 
     return `
       <div class="page-header">
@@ -3187,16 +3232,17 @@
     return `
       <div class="page-header">
         <div><h1 class="page-title">${esc(t('moduleControl'))}</h1><p class="page-subtitle">${esc(t('moduleControlDesc'))}</p></div>
-        <div class="header-actions">
+        ${isSimple() ? '' : `<div class="header-actions">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-export-data">${esc(t('exportMyData'))}</button>
           ${isLiveAuthed()
             ? `<button type="button" class="btn btn-danger btn-sm" id="btn-delete-data">${esc(t('requestDeleteData'))}</button>`
             : `<button type="button" class="btn btn-danger btn-sm" id="reset-demo-btn">${esc(t('resetDemo'))}</button>`}
-        </div>
+        </div>`}
       </div>
 
       <div class="section-grid">
         <div class="card" style="overflow:hidden">
+          <div class="card-pad" style="padding-bottom:4px"><h2 style="margin:0;font-size:16px">${esc(t('featuresOnOff'))}</h2></div>
           ${toggles.map((tg) => `<div class="switch-row">
             <div><div style="font-weight:600;font-size:13.5px">${esc(tg.title)}</div><div class="small muted">${esc(tg.desc)}</div></div>
             <button type="button" class="switch ${mods[tg.key] ? 'on' : ''}" role="switch" aria-checked="${!!mods[tg.key]}" data-toggle-module="${tg.key}" aria-label="${esc(tg.title)}"></button>
@@ -3216,11 +3262,23 @@
           <div class="small muted">${isLiveAuthed() ? esc(t('liveSliceBadge')) : `${esc(t('localSaveNote'))} ${esc(t('sampleDataNote'))}`} (<strong>${esc(isLiveAuthed() && activeOrg() ? activeOrg().name : (state.lang === 'ur' ? mc.urduOrg : mc.orgName))}</strong>)</div>
         </div>
       </div>
-      <section class="card card-pad stack" style="margin-top:16px">
+      ${isSimple() ? `<details class="card card-pad simple-details" style="margin-top:16px">
+        <summary>${esc(t('aiTutor'))}</summary>
+        <div style="margin-top:12px">${renderAiKeySettings()}</div>
+      </details>
+      <details class="card card-pad simple-details" style="margin-top:16px">
+        <summary>${esc(t('yourDataTitle'))}</summary>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-export-data">${esc(t('exportMyData'))}</button>
+          ${isLiveAuthed()
+            ? `<button type="button" class="btn btn-danger btn-sm" id="btn-delete-data">${esc(t('requestDeleteData'))}</button>`
+            : `<button type="button" class="btn btn-danger btn-sm" id="reset-demo-btn">${esc(t('resetDemo'))}</button>`}
+        </div>
+      </details>` : `<section class="card card-pad stack" style="margin-top:16px">
         <h2 style="margin:0;font-size:16px">${esc(t('aiTutor'))}</h2>
         ${renderAiKeySettings()}
       </section>
-      ${renderMembersSection()}
+      ${renderMembersSection()}`}
     `;
   }
 
@@ -3235,6 +3293,7 @@
       return;
     }
     switch (state.view) {
+      case 'courses': main.innerHTML = renderCourses(); break;
       case 'player': main.innerHTML = renderPlayer(); break;
       case 'assignments': main.innerHTML = renderAssignments(); break;
       case 'community': main.innerHTML = renderCommunity(); break;
@@ -3601,7 +3660,11 @@
     }
 
     const modeBtn = e.target.closest('[data-mode]');
-    if (modeBtn) { switchMode(modeBtn.dataset.mode); return; }
+    if (modeBtn) {
+      if (modeBtn.closest('.simple-choice')) state.simpleTypeChosen = true;
+      switchMode(modeBtn.dataset.mode);
+      return;
+    }
 
     const roleBtn = e.target.closest('[data-role]');
     if (roleBtn) { state.role = roleBtn.dataset.role; showToast(`Role: ${state.role}`); render(); return; }
